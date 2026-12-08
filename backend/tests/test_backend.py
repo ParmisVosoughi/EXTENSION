@@ -1,0 +1,88 @@
+import json, os, sys, tempfile, unittest
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+os.environ["PM_DB"] = os.path.join(tempfile.mkdtemp(), "t.db")
+import fetcher, extract, scraper, app as appmod
+from markets import MARKETS, BY_KEY
+
+Q = "Samsung Galaxy S25 Ultra 256GB"
+LD = '<script type="application/ld+json">%s</script>' % json.dumps({"@type": "ItemList", "itemListElement": [
+    {"@type": "ListItem", "item": {"@type": "Product", "name": "Samsung Galaxy S25 Ultra 256GB Black", "url": "/p/1",
+     "offers": {"@type": "Offer", "price": "1,199.99", "priceCurrency": "USD"}}},
+    {"@type": "ListItem", "item": {"@type": "Product", "name": "Phone Case for Galaxy", "url": "/p/2", "offers": {"price": "9.99", "priceCurrency": "USD"}}}]})
+SEL = '<ul><li class="product"><a class="woocommerce-LoopProduct-link" href="/x/1"><h2 class="woocommerce-loop-product__title">Samsung Galaxy S25 Ultra 256GB</h2><span class="price"><span class="amount">۷۵,۰۰۰,۰۰۰ تومان</span></span></a></li></ul>'
+HEUR = '<div><div class="c"><a href="/item/9">Samsung Galaxy S25 Ultra 256GB Titanium</a><span>US $1,150.00</span></div></div>'
+DK = json.dumps({"data": {"products": [{"id": 5, "title_fa": "گوشی سامسونگ Galaxy S25 Ultra 256GB", "url": {"uri": "/product/dkp-5/x/"},
+     "default_variant": {"price": {"selling_price": 750000000}}, "images": {"main": {"url": ["http://i/1.jpg"]}}}]}})
+TB = json.dumps({"results": [{"name1": "Samsung Galaxy S25 Ultra 256GB", "price": 74000000, "shop_text": "ShopX", "random_key": "abc"}]})
+
+class T(unittest.TestCase):
+    def test_price_parsing(self):
+        self.assertEqual(extract.to_number("1,199.99"), 1199.99)
+        self.assertEqual(extract.to_number("1.234,56"), 1234.56)
+        self.assertEqual(extract.to_number("75,000,000"), 75000000)
+        self.assertEqual(extract.to_number("۷۵٬۰۰۰"), 75000)
+        self.assertEqual(extract.price_from_text("US $1,150.00", "USD"), (1150.0, "USD"))
+        self.assertEqual(extract.price_from_text("12 990 ₽", "RUB"), (12990.0, "RUB"))
+        self.assertEqual(extract.price_from_text("۷۵,۰۰۰,۰۰۰ تومان", "IRT"), (75000000.0, "IRT"))
+        self.assertEqual(extract.price_from_text("¥ 8,999", "CNY"), (8999.0, "CNY"))
+    def test_strategies(self):
+        m = BY_KEY["amazon"]
+        self.assertEqual(len(extract.extract_html(LD, m, "https://x.com/s")), 2)
+        r = extract.extract_html(SEL, BY_KEY["asangsm"], "https://asangsm.com/")
+        self.assertEqual((r[0]["price"], r[0]["currency"]), (75000000.0, "IRT"))
+        r = extract.extract_html(HEUR, BY_KEY["pcpartpicker"], "https://pcpartpicker.com/")
+        self.assertEqual((r[0]["price"], r[0]["url"]), (1150.0, "https://pcpartpicker.com/item/9"))
+        self.assertEqual(extract.extract_html("<html><body>nothing</body></html>", m, "https://x"), [])
+    def test_match(self):
+        self.assertEqual(scraper.match(Q, "Samsung Galaxy S25 Ultra 256GB Black")[1][0], "confirmed")
+        self.assertIsNone(scraper.match(Q, "Samsung Galaxy S24 Ultra 512GB")[1])
+        self.assertIsNone(scraper.match(Q, "Phone Case for Galaxy")[1])
+
+def fake_factory(fail):
+    def fake(url, mode="fast", timeout=25):
+        host = url.split("/")[2]
+        if "api.digikala.com" in url: return 200, DK
+        if "api.torob.com" in url: return 200, TB
+        for k, why in fail.items():
+            if BY_KEY[k]["search"].split("/")[2] == host:
+                if why == "net": raise fetcher.FetchError("ConnectionError: boom")
+                if why == "captcha": return 403, "<html>Robot Check captcha</html>"
+                if why == "empty": return 200, "<html><body><p>No results</p></body></html>"
+        if host in ("asangsm.com", "parstel.com", "eisam.ir", "brooskala.com", "plazadigital.ir"): return 200, SEL
+        if host in ("www.amazon.com", "pcpartpicker.com"): return 200, HEUR if "pcpart" in host else LD
+        return 200, LD
+    return fake
+
+class A(unittest.TestCase):
+    def setUp(self): self.c = appmod.app.test_client()
+    def body(self, **kw):
+        return dict(product={"id": "t1", "title": "Samsung Galaxy S25 Ultra", "models": ["256GB"]}, model_idx=0, refresh=True, **kw)
+    def test_failures_named(self):
+        fetcher.fetch = fake_factory({"amazon": "captcha", "ebay": "net", "temu": "empty"}); scraper.F.fetch = fetcher.fetch
+        r = self.c.post("/api/scrape", json=self.body())
+        j = r.get_json()
+        self.assertEqual(r.status_code, 502); self.assertEqual(j["error"], "extraction_failed")
+        names = sorted(f["market"] for f in j["failed_markets"])
+        self.assertEqual(names, ["Amazon", "Temu", "eBay"])
+        self.assertIn("Amazon", j["message"]); self.assertIn("anti-bot", [f for f in j["failed_markets"] if f["key"] == "amazon"][0]["reason"])
+        self.assertTrue(len(j["offers"]) > 20)
+        self.assertEqual({o["key"] for o in j["offers"]} & {"amazon", "ebay", "temu"}, set())
+    def test_all_ok_and_db(self):
+        fetcher.fetch = fake_factory({}); scraper.F.fetch = fetcher.fetch
+        r = self.c.post("/api/scrape", json=self.body()); j = r.get_json()
+        self.assertEqual(r.status_code, 200, j)
+        self.assertEqual({o["key"] for o in j["offers"]}, {m["key"] for m in MARKETS})
+        dk = [o for o in j["offers"] if o["key"] == "digikala"][0]
+        self.assertAlmostEqual(dk["price"], 750000000 / 10 / 1e6, places=1)
+        r2 = self.c.post("/api/scrape", json={k: v for k, v in self.body().items() if k != "refresh"}).get_json()
+        self.assertTrue(r2["cached"]); self.assertEqual(len(r2["offers"]), len(j["offers"]))
+        g = self.c.get("/api/products/t1/offers").get_json(); self.assertEqual(len(g["offers"]), len(j["offers"]))
+        self.assertTrue(self.c.get("/api/products").get_json()[0]["id"] == "t1")
+    def test_bad_requests(self):
+        self.assertEqual(self.c.post("/api/scrape", json={}).status_code, 400)
+        self.assertEqual(self.c.post("/api/scrape", json={"query": "x y", "product_id": "z", "markets": ["nope"]}).status_code, 400)
+    def test_no_scrapling(self):
+        fetcher.fetch = fake_factory({}); import importlib; real = importlib.reload(fetcher); scraper.F = real
+        r = self.c.post("/api/scrape", json=self.body(markets=["amazon"])).get_json()
+        self.assertIn("Amazon", r["message"]); self.assertIn("Scrapling", r["failed_markets"][0]["reason"])
+if __name__ == "__main__": unittest.main(verbosity=2)

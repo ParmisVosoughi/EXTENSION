@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PriceMind - Pricing Intelligence",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Market price intelligence: double-click a product title to analyse it.",
   "minimum_chrome_version": "116",
   "action": {
@@ -30,9 +30,48 @@
     {
       "matches": [
         "*://*.amazon.com/*",
+        "*://*.alibaba.com/*",
+        "*://*.ebay.com/*",
+        "*://*.aliexpress.com/*",
         "*://*.temu.com/*",
+        "*://*.walmart.com/*",
+        "*://*.mercadolibre.com/*",
+        "*://*.mercadolibre.com.mx/*",
+        "*://*.mercadolibre.com.ar/*",
+        "*://*.mercadolibre.com.br/*",
+        "*://*.jd.com/*",
+        "*://*.rakuten.co.jp/*",
+        "*://*.shopee.sg/*",
+        "*://*.shopee.com.my/*",
+        "*://*.shopee.co.th/*",
+        "*://*.shopee.ph/*",
+        "*://*.shopee.vn/*",
+        "*://*.shopee.co.id/*",
+        "*://*.lazada.sg/*",
+        "*://*.lazada.com.my/*",
+        "*://*.lazada.co.th/*",
+        "*://*.lazada.com.ph/*",
+        "*://*.lazada.vn/*",
+        "*://*.lazada.co.id/*",
+        "*://*.ozon.ru/*",
+        "*://*.wildberries.ru/*",
+        "*://*.flipkart.com/*",
+        "*://*.coupang.com/*",
+        "*://*.microcenter.com/*",
+        "*://*.pcpartpicker.com/*",
+        "*://*.bestbuy.com/*",
+        "*://*.bhphotovideo.com/*",
         "*://*.torob.com/*",
-        "*://*.digikala.com/*"
+        "*://*.digikala.com/*",
+        "*://*.asangsm.com/*",
+        "*://*.parstel.com/*",
+        "*://*.technolife.com/*",
+        "*://*.technolife.ir/*",
+        "*://*.basalam.com/*",
+        "*://*.snapp.shop/*",
+        "*://*.eisam.ir/*",
+        "*://*.brooskala.com/*",
+        "*://*.plazadigital.ir/*"
       ],
       "js": [
         "content/content.js"
@@ -44,5 +83,9 @@
     "16": "icons/16.png",
     "48": "icons/48.png",
     "128": "icons/128.png"
-  }
+  },
+  "host_permissions": [
+    "http://127.0.0.1:8787/*",
+    "http://localhost:8787/*"
+  ]
 }

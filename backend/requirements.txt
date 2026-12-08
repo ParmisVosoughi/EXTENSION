@@ -1,0 +1,4 @@
+flask>=3.0
+beautifulsoup4>=4.12
+lxml>=5.0
+scrapling[fetchers]>=0.3

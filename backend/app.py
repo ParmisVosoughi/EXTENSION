@@ -1,0 +1,105 @@
+"""PriceMind backend. Run: python app.py  (http://127.0.0.1:8787)"""
+import hashlib, os
+from flask import Flask, jsonify, request
+import db, scraper
+from markets import MARKETS, BY_KEY
+
+app = Flask(__name__)
+TTL = int(os.environ.get("PM_CACHE_TTL", 900))
+
+@app.after_request
+def cors(r):
+    r.headers["Access-Control-Allow-Origin"] = "*"
+    r.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    r.headers["Access-Control-Allow-Methods"] = "GET,POST,OPTIONS"
+    return r
+
+@app.route("/api/<path:_>", methods=["OPTIONS"])
+def opts(_):
+    return ("", 204)
+
+def err(status, code, msg, **extra):
+    return jsonify(error=code, message=msg, **extra), status
+
+@app.get("/api/health")
+def health():
+    return jsonify(ok=True, markets=len(MARKETS))
+
+@app.get("/api/markets")
+def markets():
+    return jsonify([{k: m[k] for k in ("key", "name", "region", "currency", "mode")} for m in MARKETS])
+
+@app.get("/api/products")
+def products():
+    return jsonify(db.products())
+
+@app.post("/api/products")
+def add_product():
+    p = request.get_json(silent=True) or {}
+    title = (p.get("title") or "").strip()
+    if len(title) < 2:
+        return err(400, "bad_request", "title is required")
+    p["title"] = title[:200]
+    p["id"] = p.get("id") or "p" + hashlib.sha1(title.lower().encode()).hexdigest()[:10]
+    db.upsert_product(p)
+    return jsonify(id=p["id"])
+
+def shape(rid, ts, pid, mi, query, offers, failed, cached=False):
+    return dict(product_id=pid, model_idx=mi, query=query, run_id=rid, scraped_at=ts, cached=cached,
+                offers=offers, failed_markets=failed, history=db.history(pid, mi))
+
+@app.post("/api/scrape")
+def scrape():
+    b = request.get_json(silent=True) or {}
+    p = b.get("product") or {}
+    pid, mi = b.get("product_id") or p.get("id"), int(b.get("model_idx") or 0)
+    stored = {x["id"]: x for x in db.products()}
+    if p.get("title"):
+        pid = pid or "p" + hashlib.sha1(p["title"].lower().encode()).hexdigest()[:10]
+        p["id"] = pid
+        db.upsert_product(p); stored[p["id"]] = p
+    prod = stored.get(pid)
+    query = (b.get("query") or "").strip()
+    if not query and prod:
+        models = prod.get("models") or ["Default"]
+        m = models[mi] if mi < len(models) else "Default"
+        query = (prod["title"] + ("" if m == "Default" else " " + m)).strip()
+    if not query or not pid:
+        return err(400, "bad_request", "product (id+title) or query is required")
+    keys = b.get("markets")
+    if keys:
+        bad = [k for k in keys if k not in BY_KEY]
+        if bad:
+            return err(400, "unknown_market", "Unknown market key(s): " + ", ".join(bad))
+    else:
+        keys = [m["key"] for m in MARKETS]
+    if not b.get("refresh"):
+        c = db.cached_run(pid, mi, query, keys, TTL)
+        if c:
+            return jsonify(ok=True, **shape(c[0], c[1], pid, mi, query, db.run_offers(c[0]), [], True))
+    offers, failed = scraper.scrape_all(query, keys)
+    rid, ts = db.save_run(pid, mi, query, keys, offers, failed)
+    body = shape(rid, ts, pid, mi, query, db.run_offers(rid), failed)
+    if failed:
+        names = ", ".join(f["market"] for f in failed)
+        return err(502, "extraction_failed", "Could not extract product data from: " + names,
+                   **{k: v for k, v in body.items() if k != "failed_markets"}, failed_markets=failed)
+    return jsonify(ok=True, **body)
+
+@app.get("/api/products/<pid>/offers")
+def offers(pid):
+    mi = int(request.args.get("model_idx", 0))
+    with db.conn() as c:
+        r = c.execute("SELECT id,ts,failed FROM runs WHERE product_id=? AND model_idx=? ORDER BY ts DESC LIMIT 1", (pid, mi)).fetchone()
+    if not r:
+        return err(404, "not_found", "No scrape run stored for this product yet")
+    import json
+    return jsonify(run_id=r["id"], scraped_at=r["ts"], offers=db.run_offers(r["id"]), failed_markets=json.loads(r["failed"]))
+
+@app.get("/api/products/<pid>/history")
+def hist(pid):
+    return jsonify(db.history(pid, int(request.args.get("model_idx", 0))))
+
+db.init()
+if __name__ == "__main__":
+    app.run("127.0.0.1", int(os.environ.get("PM_PORT", 8787)), threaded=True)

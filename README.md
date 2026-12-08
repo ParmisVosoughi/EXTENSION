@@ -7,7 +7,18 @@
 4. Right-click the icon -> **Open full dashboard** for a full tab.
 5. On Amazon, Temu, Torob or Digikala, **double-click a product title**: the panel opens with that product.
 
-Chrome 116+ required. All data is sample (mock) data; nothing is scraped.
+Chrome 116+ required.
+
+## Backend (scraper) / بک‌اند
+```
+cd backend && pip install -r requirements.txt && scrapling install
+python app.py        # http://127.0.0.1:8787  (SQLite: backend/pricemind.db)
+python tests/test_backend.py
+```
+- `POST /api/scrape` scrapes all 29 markets (Scrapling) in parallel and stores offers in SQLite. If any market fails -> **HTTP 502** `{error:"extraction_failed", message:"Could not extract product data from: Amazon, Temu", failed_markets:[{market,key,reason,url}], offers:[partial]}`; the dashboard shows failed markets in a red banner.
+- Other: `GET /api/markets`, `/api/products`, `/api/products/<id>/offers`, `/api/products/<id>/history`, `/api/health`. Add `"refresh":true` to bypass the 15-min cache.
+- Fix a broken market in `backend/markets.py` (search URL / CSS selectors). Env: `PM_FX_JSON`, `PM_USD_TOMAN`, `PM_WORKERS`, `PM_FETCH_TIMEOUT`, `PM_CACHE_TTL`.
+- Other backend URL: `chrome.storage.local.set({pm_backend:'http://host:port'})`.
 
 ## Structure
 - `manifest.json`, `background.js` (side panel, menu, message relay), `content/content.js` (double-click capture)
@@ -15,8 +26,7 @@ Chrome 116+ required. All data is sample (mock) data; nothing is scraped.
 - Classic scripts share one global scope, so there is no bundler.
 
 ## Extending
-- **Real backend:** replace the bodies of `API.products / analysis / fx` in `js/data.js` with `fetch()` calls (keep the return shapes).
 - **New module:** add an entry to `M` and `META` in `js/modules.js`, a row to `NAV` in `js/core.js`, and a key in `KEY` in `js/pages.js`.
-- **New marketplace:** add it to `SHOPS` and `URLS` in `js/data.js`, and its domain to `content_scripts.matches` in `manifest.json`.
+- **New marketplace:** add it to `backend/markets.py`, and its domain to `content_scripts.matches` in `manifest.json`.
 - **Translations:** add pairs to `FA` in `js/i18n.js`.
 - **Later migration to Vite + React + TS:** the data layer and page logic are already separated; port `data.js` first.

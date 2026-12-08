@@ -12,5 +12,6 @@ const kpi=(l,v,t="")=>`<div class="cd"><div class="k">${l}</div><div class="kv $
 const cd=(t,b,x="")=>`<div class="cd" ${x}><div class="k" style="margin-bottom:8px">${t}</div>${b}</div>`;
 const gauge=(p,c)=>{const a=p/100*Math.PI*2-Math.PI/2,R=60;return SV(`<circle cx="100" cy="90" r="${R}" fill="none" stroke="#243040" stroke-width="14"/><circle cx="100" cy="90" r="${R}" fill="none" stroke="${c}" stroke-width="14" stroke-linecap="round" stroke-dasharray="${p/100*377} 377" transform="rotate(-90 100 90)"/><text x="100" y="98" text-anchor="middle" fill="#e6ebf2" font-size="26" font-weight="700">${p}%</text>`,180,200)};
 const rangeBtns=()=>`<div class="row">${[7,30,90].map(n=>`<button class="${S.range==n?"on":""}" data-a="range" data-v="${n}">${n}d</button>`).join("")}</div>`;
-const mockTag=`<span class="mock">Sample data – no live API connected</span>`;
+const mockTag=`<span class="mock">Live offers from backend · trend &amp; model series are simulated</span>`;
+const failList=f=>`<ul class="k" style="text-align:start">${f.map(x=>`<li><b>${esc(x.market)}</b>: ${esc(x.reason)}</li>`).join("")}</ul>`;
 const slice=a=>a.slice(-S.range);
