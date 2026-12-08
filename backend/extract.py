@@ -137,12 +137,17 @@ def from_heuristic(soup, base, cur):
         img = a.find("img")
         if len(title) < 12 and img is not None:
             title = img.get("alt") or title
-        if len(title) < 12 or len(title) > 300:
+        if len(title) > 300:
+            continue
+        inside = bool(PRICE_RE.search(title))      # price sits inside the link text itself
+        if inside:
+            title = re.sub(r"\s+", " ", PRICE_RE.sub(" ", title)).strip()
+        if len(title) < 12:
             continue
         node = a
         for _ in range(5):
             txt = _txt(node)
-            v, c = price_from_text(txt.replace(title, " "), cur)
+            v, c = price_from_text(txt if inside else txt.replace(title, " "), cur)
             if v:
                 url = urljoin(base, href)
                 if url not in seen:
@@ -154,10 +159,81 @@ def from_heuristic(soup, base, cur):
             node = node.parent
     return out
 
+TITLE_KEYS = ("title_fa", "title", "name", "name1", "productName", "product_name", "title_en", "name_fa", "fullName")
+PRICE_KEYS = ("selling_price", "sellingPrice", "final_price", "finalPrice", "sale_price", "salePrice", "current_price", "currentPrice",
+              "min_price", "minPrice", "price", "lowPrice")
+URL_KEYS = ("web_client_absolute_url", "productUrl", "product_url", "url", "uri", "link", "href", "slug")
+
+def _find_price(d, depth=0):
+    for k in PRICE_KEYS:
+        v = d.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            return float(v)
+        if isinstance(v, str):
+            n = to_number(v)
+            if n:
+                return n
+    if depth < 3:
+        for v in d.values():
+            if isinstance(v, dict):
+                p = _find_price(v, depth + 1)
+                if p:
+                    return p
+    return None
+
+def _find_url(d):
+    for k in URL_KEYS:
+        v = d.get(k)
+        if isinstance(v, dict):
+            v = v.get("uri") or v.get("url")
+        if isinstance(v, str) and v and len(v) < 500:
+            return v
+    return ""
+
+def _json_blobs(soup):
+    for s in soup.find_all("script"):
+        t = (s.string or s.get_text() or "").strip()
+        if not t or len(t) > 8_000_000:
+            continue
+        cands = [t] if (s.get("type") == "application/json" or s.get("id") == "__NEXT_DATA__") else []
+        if not cands:
+            i, j = t.find("{"), t.rfind("}")
+            if 0 <= i < j and "ld+json" not in (s.get("type") or ""):
+                cands = [t[i:j + 1]]
+        for c in cands:
+            try:
+                yield json.loads(c)
+            except Exception:
+                pass
+
+def from_embedded(soup, base, cur):
+    """Product-like dicts (title + price) inside SPA state blobs (__NEXT_DATA__, window.__STATE__ ...)."""
+    out, seen = [], set()
+    for blob in _json_blobs(soup):
+        for o in _walk(blob):
+            title = next((o[k] for k in TITLE_KEYS if isinstance(o.get(k), str) and len(o[k]) >= 8), None)
+            if not title:
+                continue
+            price = _find_price(o)
+            if not price:
+                continue
+            key = (title, price)
+            if key in seen:
+                continue
+            seen.add(key)
+            img = o.get("image") or o.get("image_url") or o.get("imageUrl") or _dig(o, "images", "main", "url")
+            img = img[0] if isinstance(img, list) and img else img
+            u = _find_url(o)
+            out.append(dict(title=title.strip(), price=price, currency=cur, url=urljoin(base, u) if u else base,
+                            image=urljoin(base, img) if isinstance(img, str) else "", seller=""))
+            if len(out) >= 200:
+                return out
+    return out
+
 def extract_html(html, market, base):
     soup = BeautifulSoup(html, "lxml")
     cur = market["currency"]
-    for fn in (lambda: from_jsonld(soup, base, cur), lambda: from_selectors(soup, market.get("sel"), base, cur),
+    for fn in (lambda: from_jsonld(soup, base, cur), lambda: from_selectors(soup, market.get("sel"), base, cur), lambda: from_embedded(soup, base, cur),
                lambda: from_heuristic(soup, base, cur)):
         try:
             r = fn()
@@ -172,9 +248,16 @@ def _dig(o, *path):
         o = o.get(p) if isinstance(o, dict) else None
     return o
 
+def _json(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        i, j = text.find("{"), text.rfind("}")
+        return json.loads(text[i:j + 1])
+
 def from_digikala(text, base):
     out = []
-    for p in (_dig(json.loads(text), "data", "products") or []):
+    for p in (_dig(_json(text), "data", "products") or []):
         price = _dig(p, "default_variant", "price", "selling_price")
         title = p.get("title_fa") or p.get("title_en")
         uri = _dig(p, "url", "uri") or "/product/dkp-%s/" % p.get("id")
@@ -186,7 +269,7 @@ def from_digikala(text, base):
 
 def from_torob(text, base):
     out = []
-    for r in (json.loads(text).get("results") or []):
+    for r in (_json(text).get("results") or []):
         price, title = r.get("price"), r.get("name1") or r.get("name2")
         if not title or not price:
             continue
@@ -195,7 +278,8 @@ def from_torob(text, base):
                         seller=r.get("shop_text") or "Torob"))
     return out
 
-API_HANDLERS = {
-    "digikala": ("https://api.digikala.com/v1/search/?q={q}", from_digikala),
-    "torob": ("https://api.torob.com/v4/base-product/search/?query={q}&page=0", from_torob),
+API_HANDLERS = {   # (list of endpoint templates tried in order, parser)
+    "digikala": (["https://api.digikala.com/v1/search/?q={q}", "https://api.digikala.com/v1/search/?q={q}&page=1",
+                  "https://api.digikala.com/v1/categories/mobile-phone/search/?q={q}"], from_digikala),
+    "torob": (["https://api.torob.com/v4/base-product/search/?query={q}&page=0"], from_torob),
 }

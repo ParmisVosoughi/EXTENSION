@@ -8,7 +8,15 @@ const PRODUCTS=[
 const esc=s=>String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let BACKEND="http://127.0.0.1:8787";
 try{chrome.storage.local.get("pm_backend").then(r=>{if(r&&r.pm_backend)BACKEND=r.pm_backend})}catch(e){}
-async function http(path,opt){let r;try{r=await fetch(BACKEND+path,Object.assign({headers:{"Content-Type":"application/json"}},opt))}catch(e){const x=Error("Backend unreachable at "+BACKEND+" - start it with: python backend/app.py");x.failed=[];throw x}
+let _ens=null;
+function ensureBackend(){if(_ens)return _ens;_ens=new Promise((res,rej)=>{let port;try{port=chrome.runtime.connectNative("com.pricemind.host")}catch(e){return rej(e)}
+ const t=setTimeout(()=>{try{port.disconnect()}catch(e){}rej(Error("timed out"))},900000);
+ port.onMessage.addListener(m=>{if(m.status==="ready"){clearTimeout(t);try{port.disconnect()}catch(e){}res()}else if(m.status==="error"){clearTimeout(t);rej(Error(m.message))}});
+ port.onDisconnect.addListener(()=>{clearTimeout(t);const e=chrome.runtime.lastError;rej(Error(e?e.message:"native host closed"))});
+ port.postMessage({cmd:"start"})});const p=_ens;p.then(()=>{_ens=null},()=>{_ens=null});return p}
+async function http(path,opt,retry=1){let r;try{r=await fetch(BACKEND+path,Object.assign({headers:{"Content-Type":"application/json"}},opt))}catch(e){
+ if(retry&&BACKEND.indexOf("127.0.0.1")>0){try{await ensureBackend()}catch(n){const x=Error("Backend is not running and could not be started automatically ("+n.message+"). Run native/install.bat (or install.sh) once, then restart the browser.");x.failed=[];throw x}return http(path,opt,0)}
+ const x=Error("Backend unreachable at "+BACKEND);x.failed=[];throw x}
  let j=null;try{j=await r.json()}catch(e){}return{r,j}}
 function build(p,mi,res){const r=rng(p.id+mi),now=Date.now()/1000,
  offers=res.offers.map(o=>({marketplace:o.marketplace,seller:o.seller,title:o.title,price:o.price,age:Math.max(0,Math.round((now-res.scraped_at)/60)),match:o.match,why:o.why,url:o.url})),

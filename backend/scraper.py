@@ -17,11 +17,15 @@ TIMEOUT = int(os.environ.get("PM_FETCH_TIMEOUT", 25))
 TOTAL_TIMEOUT = int(os.environ.get("PM_TOTAL_TIMEOUT", 240))
 WORKERS = int(os.environ.get("PM_WORKERS", 8))
 
-def tokens(s):
-    return set(re.findall(r"[a-z0-9]+|[\u0600-\u06ff]+", s.lower()))
+COLORS = {"black", "white", "silver", "gray", "grey", "blue", "green", "red", "gold", "pink", "purple", "titanium", "violet",
+          "yellow", "orange", "navy", "cream", "beige", "midnight", "starlight", "graphite", "phantom", "lavender", "mint"}
+def tokens(s, drop_colors=False):
+    s = re.sub(r"(\d+)\s*(gb|tb|mb|mah|hz|inch|mm|w)\b", r"\1\2", s.lower())
+    t = set(re.findall(r"[a-z0-9]+|[\u0600-\u06ff]+", s))
+    return (t - COLORS) or t if drop_colors else t
 
 def match(query, title, fa=False):
-    q, t = tokens(query), tokens(title)
+    q, t = tokens(query, True), tokens(title)
     if not q:
         return 0, "unverified"
     score = len(q & t) / len(q)
@@ -43,25 +47,49 @@ def to_usd(v, cur):
 def search_url(m, query):
     return m["search"].format(q=quote(query), qp=quote_plus(query), qd=quote("-".join(query.split())))
 
+def _why(m, st, html):
+    t = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
+    title = re.sub(r"\s+", " ", t.group(1)).strip()[:70] if t else "-"
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "debug")
+    try:
+        os.makedirs(path, exist_ok=True)
+        open(os.path.join(path, m["key"] + ".html"), "w", encoding="utf-8").write(html)
+    except OSError:
+        pass
+    kind = "blocked by anti-bot" if F.looks_blocked(st, html) else "no product/price found"
+    return "%s (HTTP %s, title '%s', %d bytes, saved backend/debug/%s.html)" % (kind, st, title, len(html), m["key"])
+
 def scrape_market(m, query):
     """Return list of offers for one market, or raise F.FetchError/RuntimeError with the reason."""
     url, raw, last = search_url(m, query), [], None
     if m.get("api"):
-        tpl, handler = API_HANDLERS[m["api"]]
-        try:
-            st, txt = F.fetch(tpl.format(q=quote(query)), "fast", TIMEOUT)
-            raw = handler(txt, url)
-        except Exception as e:
-            last = "API: %s" % e
+        tpls, handler = API_HANDLERS[m["api"]]
+        for tpl in tpls:
+            try:
+                st, txt = F.fetch(tpl.format(q=quote(query)), "fast", TIMEOUT, True)
+                raw = handler(txt, url)
+                if raw:
+                    break
+                last = "API %s: HTTP %s, no products" % (tpl.split("/")[2], st)
+            except Exception as e:
+                last = "API %s: %s" % (tpl.split("/")[2], str(e)[:120])
     if not raw:
-        try:
-            st, html = F.fetch(url, m["mode"], TIMEOUT)
-        except F.FetchError as e:
-            raise F.FetchError("%s%s" % (e, " | " + last if last else ""))
-        raw = extract_html(html, m, url)
+        reasons = []
+        for mode in ([m["mode"], "stealth" if m["mode"] == "fast" else "fast"]):
+            try:
+                st, html = F.fetch(url, mode, TIMEOUT)
+            except F.FetchError as e:
+                reasons.append("%s: %s" % (mode, e))
+                if "Timeout" in str(e) or "DNSError" in str(e):
+                    break          # host unreachable from this network; a browser will not help
+                continue
+            raw = extract_html(html, m, url)
+            if raw:
+                break
+            reasons.append("%s: %s" % (mode, _why(m, st, html)))
         if not raw:
-            why = "blocked by anti-bot (HTTP %s)" % st if F.looks_blocked(st, html) else "no product/price found in page (HTTP %s; selectors may need updating)" % st
-            raise RuntimeError(why + (" | " + last if last else ""))
+            net = all(("Timeout" in r or "DNSError" in r or "ConnectionError" in r) for r in reasons)
+            raise (F.FetchError if net else RuntimeError)(" || ".join(reasons) + (" | " + last if last else ""))
     offers = []
     for r in raw:
         score, mt = match(query, r["title"], m["fa"])
@@ -87,11 +115,6 @@ def scrape_all(query, keys=None):
     def job(m):
         try:
             return m, scrape_market(m, query), None
-        except F.FetchError:
-            try:
-                return m, scrape_market(m, query), None   # one retry on network errors only
-            except Exception as e2:
-                return m, None, str(e2) or type(e2).__name__
         except Exception as e:
             return m, None, str(e) or type(e).__name__
     ex = ThreadPoolExecutor(max_workers=WORKERS)

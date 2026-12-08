@@ -9,13 +9,18 @@
 
 Chrome 116+ required.
 
+## v3 – auto-start / اجرای خودکار بک‌اند
+یک بار `native/install.bat` (ویندوز) یا `native/install.sh` (مک/لینوکس) را اجرا کن و مرورگر را کامل ببند و باز کن. از آن به بعد با باز شدن مرورگر یا اولین استفاده از اکستنشن، بک‌اند خودش بالا می‌آید (Chrome/Edge/Brave، نیاز به Python 3.10+).
+Run `native/install.bat` / `install.sh` once and restart the browser; the extension then starts the backend itself via Native Messaging (log: `backend/server.log`).
+Load the extension from this exact folder (manifest pins the extension ID used by the host).
+
 ## Backend (scraper) / بک‌اند
 ```
 cd backend && pip install -r requirements.txt && scrapling install
 python app.py        # http://127.0.0.1:8787  (SQLite: backend/pricemind.db)
 python tests/test_backend.py
 ```
-- `POST /api/scrape` scrapes all 29 markets (Scrapling) in parallel and stores offers in SQLite. If any market fails -> **HTTP 502** `{error:"extraction_failed", message:"Could not extract product data from: Amazon, Temu", failed_markets:[{market,key,reason,url}], offers:[partial]}`; the dashboard shows failed markets in a red banner.
+- `POST /api/scrape` scrapes all 25 markets (Scrapling) in parallel and stores offers in SQLite. If any market fails -> **HTTP 502** `{error:"extraction_failed", message:"Could not extract product data from: Amazon, Temu", failed_markets:[{market,key,reason,url}], offers:[partial]}`; the dashboard shows failed markets in a red banner.
 - Other: `GET /api/markets`, `/api/products`, `/api/products/<id>/offers`, `/api/products/<id>/history`, `/api/health`. Add `"refresh":true` to bypass the 15-min cache.
 - Fix a broken market in `backend/markets.py` (search URL / CSS selectors). Env: `PM_FX_JSON`, `PM_USD_TOMAN`, `PM_WORKERS`, `PM_FETCH_TIMEOUT`, `PM_CACHE_TTL`.
 - Other backend URL: `chrome.storage.local.set({pm_backend:'http://host:port'})`.

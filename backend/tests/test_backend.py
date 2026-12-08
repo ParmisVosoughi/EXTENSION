@@ -28,18 +28,25 @@ class T(unittest.TestCase):
     def test_strategies(self):
         m = BY_KEY["amazon"]
         self.assertEqual(len(extract.extract_html(LD, m, "https://x.com/s")), 2)
-        r = extract.extract_html(SEL, BY_KEY["asangsm"], "https://asangsm.com/")
+        r = extract.extract_html(SEL, BY_KEY["parstel"], "https://parstellshop.com/")
         self.assertEqual((r[0]["price"], r[0]["currency"]), (75000000.0, "IRT"))
         r = extract.extract_html(HEUR, BY_KEY["pcpartpicker"], "https://pcpartpicker.com/")
         self.assertEqual((r[0]["price"], r[0]["url"]), (1150.0, "https://pcpartpicker.com/item/9"))
         self.assertEqual(extract.extract_html("<html><body>nothing</body></html>", m, "https://x"), [])
+    def test_embedded_json_and_tokens(self):
+        nd = '<script id="__NEXT_DATA__" type="application/json">%s</script>' % json.dumps({"props": {"x": [
+            {"title_fa": "گوشی سامسونگ Galaxy S25 Ultra 256 GB", "url": {"uri": "/product/dkp-1/"}, "default_variant": {"price": {"selling_price": 700000000}}}]}})
+        r = extract.extract_html(nd, BY_KEY["technolife"], "https://www.technolife.com/")
+        self.assertEqual((r[0]["price"], r[0]["currency"]), (700000000.0, "IRT"))
+        self.assertEqual(scraper.match("Samsung Galaxy S25 Ultra 256GB Titanium Black", "Samsung Galaxy S25 Ultra 5G (Titanium Silverblue, 256 GB)")[1][0], "confirmed")
+        self.assertEqual(extract.from_torob("<html><body>" + TB + "</body></html>", "")[0]["price"], 74000000.0)
     def test_match(self):
         self.assertEqual(scraper.match(Q, "Samsung Galaxy S25 Ultra 256GB Black")[1][0], "confirmed")
         self.assertIsNone(scraper.match(Q, "Samsung Galaxy S24 Ultra 512GB")[1])
         self.assertIsNone(scraper.match(Q, "Phone Case for Galaxy")[1])
 
 def fake_factory(fail):
-    def fake(url, mode="fast", timeout=25):
+    def fake(url, mode="fast", timeout=25, raw=False):
         host = url.split("/")[2]
         if "api.digikala.com" in url: return 200, DK
         if "api.torob.com" in url: return 200, TB
@@ -48,7 +55,7 @@ def fake_factory(fail):
                 if why == "net": raise fetcher.FetchError("ConnectionError: boom")
                 if why == "captcha": return 403, "<html>Robot Check captcha</html>"
                 if why == "empty": return 200, "<html><body><p>No results</p></body></html>"
-        if host in ("asangsm.com", "parstel.com", "eisam.ir", "brooskala.com", "plazadigital.ir"): return 200, SEL
+        if host in ("asangsm.com", "parstellshop.com", "plazadigital.ir"): return 200, SEL
         if host in ("www.amazon.com", "pcpartpicker.com"): return 200, HEUR if "pcpart" in host else LD
         return 200, LD
     return fake
