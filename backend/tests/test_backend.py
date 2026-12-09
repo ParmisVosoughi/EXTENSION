@@ -88,8 +88,31 @@ class A(unittest.TestCase):
     def test_bad_requests(self):
         self.assertEqual(self.c.post("/api/scrape", json={}).status_code, 400)
         self.assertEqual(self.c.post("/api/scrape", json={"query": "x y", "product_id": "z", "markets": ["nope"]}).status_code, 400)
-    def test_no_scrapling(self):
-        fetcher.fetch = fake_factory({}); import importlib; real = importlib.reload(fetcher); scraper.F = real
-        r = self.c.post("/api/scrape", json=self.body(markets=["amazon"])).get_json()
-        self.assertIn("Amazon", r["message"]); self.assertIn("Scrapling", r["failed_markets"][0]["reason"])
+    def test_ingest_from_browser_pages(self):
+        fetcher.fetch = fake_factory({}); scraper.F.fetch = fetcher.fetch
+        pl = self.c.get("/api/plan?q=Samsung%20Galaxy%20S25%20Ultra%20512GB%20Titanium%20Gray").get_json()
+        self.assertEqual(len(pl["markets"]), len(MARKETS)); self.assertEqual(len(pl["markets"][0]["urls"]), 2)
+        pages = [{"key": "amazon", "url": "https://amazon.com/s", "status": 200, "html": LD},
+                 {"key": "ebay", "url": "https://ebay.com", "status": 403, "html": "<title>Access Denied</title>", "trace": "fetch 403 -> tab: loaded"},
+                 {"key": "bestbuy", "status": 0, "html": "", "trace": "fetch failed: Failed to fetch"},
+                 {"key": "flipkart", "status": 200, "html": HEUR.replace("Samsung Galaxy S25 Ultra 256GB Titanium", "Samsung Galaxy S25 Ultra 5G (Titanium Silverblue, 256 GB)")}]
+        r = self.c.post("/api/ingest", json=dict(product={"id": "t2", "title": "Samsung Galaxy S25 Ultra", "models": ["256GB"]}, model_idx=0,
+                                                 markets=["amazon", "ebay", "bestbuy", "flipkart", "torob"], pages=pages))
+        j = r.get_json(); self.assertEqual(r.status_code, 502)
+        self.assertEqual(sorted(f["key"] for f in j["failed_markets"]), ["bestbuy", "ebay"])
+        self.assertEqual(sorted({o["key"] for o in j["offers"]}), ["amazon", "flipkart", "torob"])
+        why = {f["key"]: f["reason"] for f in j["failed_markets"]}
+        self.assertIn("anti-bot", why["ebay"]); self.assertIn("browser", why["bestbuy"])
+    def test_persian_matching(self):
+        q = "Samsung Galaxy S25 Ultra 512GB Titanium Gray"
+        self.assertEqual(scraper.match(q, "گوشی موبایل سامسونگ مدل Galaxy S25 Ultra دو سیم کارت ظرفیت 512 گیگابایت", True)[1][0], "confirmed")
+        self.assertIsNone(scraper.match(q, "گوشی موبایل سامسونگ مدل Galaxy S25 دو سیم کارت ظرفیت 512 گیگابایت", True)[1])   # not Ultra
+        self.assertIsNone(scraper.match(q, "Samsung Galaxy S25 Ultra Case 512GB", False)[1])
+        self.assertEqual(scraper.ladder(q), ["Samsung Galaxy S25 Ultra 512GB", "Samsung Galaxy S25 Ultra"])
+    def test_bare_fa_prices_and_embedded(self):
+        h = '<div><a href="/product/dkp-1/x"><h3>گوشی موبایل سامسونگ مدل Galaxy S25 Ultra</h3></a><div><span>۷۵٬۰۰۰٬۰۰۰</span></div></div>'
+        r = extract.extract_html(h, BY_KEY["digikala"], "https://www.digikala.com/")
+        self.assertEqual((r[0]["price"], r[0]["currency"]), (75000000.0, "IRT"))
+        nd = '<script id="__NEXT_DATA__" type="application/json">%s</script>' % json.dumps({"a": [{"persianTitle": "گوشی سامسونگ Galaxy S25 Ultra 512GB", "finalPrice": "75,500,000", "href": "/p/9"}]})
+        self.assertEqual(extract.extract_html(nd, BY_KEY["technolife"], "https://www.technolife.com/")[0]["price"], 75500000.0)
 if __name__ == "__main__": unittest.main(verbosity=2)

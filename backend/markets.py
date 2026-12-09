@@ -3,10 +3,12 @@ search: URL template ({q}=urlencoded, {qd}=hyphen slug, {qp}=plus-joined).
 mode: 'fast' (Scrapling Fetcher, TLS impersonation) | 'stealth' (Scrapling StealthyFetcher, real browser).
 api: optional JSON handler name tried before HTML. sel: optional CSS selectors (card/title/price/link/image/seller).
 fa=True -> Persian-script titles (relaxed title matching)."""
+RENDER = {"digikala", "technolife", "plazadigital", "torob", "asangsm"}
 WOO = dict(card="li.product, div.product", title=".woocommerce-loop-product__title, h2, h3",
            price=".price ins .amount, .price .amount, .price", link="a.woocommerce-LoopProduct-link, a", image="img")
 def M(key, name, region, search, cur, mode="fast", api=None, sel=None, fa=False):
-    return dict(key=key, name=name, region=region, search=search, currency=cur, mode=mode, api=api, sel=sel, fa=fa)
+    # render: the dashboard loads the page in a real browser tab (JS-heavy / bot-protected sites)
+    return dict(key=key, name=name, region=region, search=search, currency=cur, mode=mode, api=api, sel=sel, fa=fa, render=mode == "stealth" or key in RENDER)
 MARKETS = [
  M("amazon","Amazon","US","https://www.amazon.com/s?k={qp}","USD","fast",
    sel=dict(card='div[data-component-type="s-search-result"]',title="h2 span, h2",price=".a-price .a-offscreen",link="a.a-link-normal.s-no-outline, h2 a",image="img.s-image")),
@@ -22,8 +24,8 @@ MARKETS = [
  M("jd","JD.com","CN","https://search.jd.com/Search?keyword={q}","CNY","stealth"),
  M("rakuten","Rakuten","JP","https://search.rakuten.co.jp/search/mall/{q}/","JPY","fast",
    sel=dict(card="div.searchresultitem",title=".title a, h2 a",price="[class*=price]",link=".title a, h2 a",image="img")),
- M("shopee","Shopee","SEA","https://shopee.com/search?keyword={q}","SGD","stealth"),
- M("lazada","Lazada","SEA","https://www.lazada.com/catalog/?q={q}","SGD","stealth"),
+ M("shopee","Shopee","SEA","https://shopee.sg/search?keyword={q}","SGD","stealth"),
+ M("lazada","Lazada","SEA","https://www.lazada.sg/catalog/?q={q}","SGD","stealth"),
  M("ozon","Ozon","RU","https://www.ozon.ru/search/?text={q}","RUB","stealth"),
  M("wildberries","Wildberries","RU","https://www.wildberries.ru/catalog/0/search.aspx?search={q}","RUB","stealth"),
  M("flipkart","Flipkart","IN","https://www.flipkart.com/search?q={q}","INR","fast",
@@ -38,7 +40,7 @@ MARKETS = [
  M("bh","B&H Photo Video","US","https://www.bhphotovideo.com/c/search?q={q}","USD","stealth",
    sel=dict(card='[data-selenium="miniProductPage"]',title='[data-selenium="miniProductPageProductName"]',price='[data-selenium="uppedDecimalPriceFirst"]',link='a[data-selenium="miniProductPageProductNameLink"]',image="img")),
  M("torob","Torob","IR","https://torob.com/search/?query={q}","IRT","fast",api="torob",fa=True),
- M("digikala","Digikala","IR","https://www.digikala.com/search/?q={q}","IRR","fast",api="digikala",fa=True),
+ M("digikala","Digikala","IR","https://www.digikala.com/search/?q={q}","IRT","fast",api="digikala",fa=True),
  M("asangsm","Asangsm","IR","https://asangsm.com/search/{q}","IRT","fast",fa=True),
  M("parstel","Parstel","IR","https://parstellshop.com/?s={q}&post_type=product","IRT","fast",sel=WOO,fa=True),
  M("technolife","Technolife","IR","https://www.technolife.com/product/list/search?q={q}","IRT","fast",fa=True),

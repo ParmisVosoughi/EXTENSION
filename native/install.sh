@@ -1,4 +1,4 @@
 #!/bin/sh
 cd "$(dirname "$0")"
-python3 -m pip install -r ../backend/requirements.txt && python3 host.py --install
-echo "Done. Fully restart your browser; the backend will start by itself."
+[ -x ../backend/venv/bin/python ] || python3 -m venv ../backend/venv
+../backend/venv/bin/python -m pip install --default-timeout 60 --retries 8 -r ../backend/requirements.txt && ../backend/venv/bin/python host.py --install

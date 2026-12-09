@@ -48,16 +48,15 @@ def shape(rid, ts, pid, mi, query, offers, failed, cached=False):
     return dict(product_id=pid, model_idx=mi, query=query, run_id=rid, scraped_at=ts, cached=cached,
                 offers=offers, failed_markets=failed, history=db.history(pid, mi))
 
-@app.post("/api/scrape")
-def scrape():
-    b = request.get_json(silent=True) or {}
+def resolve(b):
+    """Common request parsing -> (pid, mi, query, keys) or an error response."""
     p = b.get("product") or {}
     pid, mi = b.get("product_id") or p.get("id"), int(b.get("model_idx") or 0)
     stored = {x["id"]: x for x in db.products()}
     if p.get("title"):
         pid = pid or "p" + hashlib.sha1(p["title"].lower().encode()).hexdigest()[:10]
         p["id"] = pid
-        db.upsert_product(p); stored[p["id"]] = p
+        db.upsert_product(p); stored[pid] = p
     prod = stored.get(pid)
     query = (b.get("query") or "").strip()
     if not query and prod:
@@ -66,18 +65,13 @@ def scrape():
         query = (prod["title"] + ("" if m == "Default" else " " + m)).strip()
     if not query or not pid:
         return err(400, "bad_request", "product (id+title) or query is required")
-    keys = b.get("markets")
-    if keys:
-        bad = [k for k in keys if k not in BY_KEY]
-        if bad:
-            return err(400, "unknown_market", "Unknown market key(s): " + ", ".join(bad))
-    else:
-        keys = [m["key"] for m in MARKETS]
-    if not b.get("refresh"):
-        c = db.cached_run(pid, mi, query, keys, TTL)
-        if c:
-            return jsonify(ok=True, **shape(c[0], c[1], pid, mi, query, db.run_offers(c[0]), [], True))
-    offers, failed = scraper.scrape_all(query, keys)
+    keys = b.get("markets") or [m["key"] for m in MARKETS]
+    bad = [k for k in keys if k not in BY_KEY]
+    if bad:
+        return err(400, "unknown_market", "Unknown market key(s): " + ", ".join(bad))
+    return pid, mi, query, keys
+
+def respond(pid, mi, query, keys, offers, failed):
     rid, ts = db.save_run(pid, mi, query, keys, offers, failed)
     body = shape(rid, ts, pid, mi, query, db.run_offers(rid), failed)
     if failed:
@@ -85,6 +79,40 @@ def scrape():
         return err(502, "extraction_failed", "Could not extract product data from: " + names,
                    **{k: v for k, v in body.items() if k != "failed_markets"}, failed_markets=failed)
     return jsonify(ok=True, **body)
+
+@app.get("/api/plan")
+def plan():
+    q = (request.args.get("q") or "").strip()
+    if not q:
+        return err(400, "bad_request", "q is required")
+    return jsonify(query=q, markets=[dict(key=m["key"], name=m["name"], render=m["render"], api=bool(m["api"]),
+                                          urls=[scraper.url_for(m, s) for s in scraper.ladder(q)]) for m in MARKETS])
+
+@app.post("/api/ingest")
+def ingest():
+    """The dashboard loads each market page in the user's own browser and posts the HTML here."""
+    b = request.get_json(silent=True) or {}
+    r = resolve(b)
+    if not isinstance(r, tuple) or len(r) != 4:
+        return r
+    pid, mi, query, keys = r
+    pages = {x.get("key"): x for x in (b.get("pages") or []) if isinstance(x, dict)}
+    offers, failed = scraper.ingest(query, pages, keys)
+    return respond(pid, mi, query, keys, offers, failed)
+
+@app.post("/api/scrape")
+def scrape():
+    b = request.get_json(silent=True) or {}
+    r = resolve(b)
+    if not isinstance(r, tuple) or len(r) != 4:
+        return r
+    pid, mi, query, keys = r
+    if not b.get("refresh"):
+        c = db.cached_run(pid, mi, query, keys, TTL)
+        if c:
+            return jsonify(ok=True, **shape(c[0], c[1], pid, mi, query, db.run_offers(c[0]), [], True))
+    offers, failed = scraper.scrape_all(query, keys)
+    return respond(pid, mi, query, keys, offers, failed)
 
 @app.get("/api/products/<pid>/offers")
 def offers(pid):

@@ -127,7 +127,14 @@ def from_selectors(soup, sel, base, cur):
                         image=_img(card.select_one(sel["image"]) if sel.get("image") else card, base), seller=_txt(s)))
     return out
 
-def from_heuristic(soup, base, cur):
+BARE_FA = re.compile(r"(?<![\d.,])(\d{1,3}(?:[,\u066c]\d{3})+)(?!\d)")
+
+def _bare_price(txt, cur):
+    m = BARE_FA.search(txt.translate(_DIG))
+    v = to_number(m.group(1)) if m else None
+    return (v, cur) if v and v >= 100000 else (None, cur)
+
+def from_heuristic(soup, base, cur, fa=False):
     out, seen = [], set()
     for a in soup.find_all("a", href=True):
         href = a["href"]
@@ -147,7 +154,10 @@ def from_heuristic(soup, base, cur):
         node = a
         for _ in range(5):
             txt = _txt(node)
-            v, c = price_from_text(txt if inside else txt.replace(title, " "), cur)
+            ptxt = txt if inside else txt.replace(title, " ")
+            v, c = price_from_text(ptxt, cur)
+            if not v and fa:
+                v, c = _bare_price(ptxt, cur)
             if v:
                 url = urljoin(base, href)
                 if url not in seen:
@@ -164,13 +174,24 @@ PRICE_KEYS = ("selling_price", "sellingPrice", "final_price", "finalPrice", "sal
               "min_price", "minPrice", "price", "lowPrice")
 URL_KEYS = ("web_client_absolute_url", "productUrl", "product_url", "url", "uri", "link", "href", "slug")
 
+_PK = re.compile(r"price", re.I)
+_PX = re.compile(r"(old|orig|discount|before|compare|rrp|max|percent|unit|ship|tax|diff|rate|count|text|label|format|currency|title)", re.I)
+_TK = re.compile(r"(title|name)", re.I)
+_TX = re.compile(r"(brand|categor|seller|shop|store|file|class|user|author|key|slug|icon|image|alt)", re.I)
+
+def _num(v):
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v) if v > 0 else None
+    return to_number(v) if isinstance(v, str) and len(v) < 25 else None
+
 def _find_price(d, depth=0):
     for k in PRICE_KEYS:
-        v = d.get(k)
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
-            return float(v)
-        if isinstance(v, str):
-            n = to_number(v)
+        n = _num(d.get(k))
+        if n:
+            return n
+    for k, v in d.items():
+        if _PK.search(k) and not _PX.search(k):
+            n = _num(v)
             if n:
                 return n
     if depth < 3:
@@ -179,6 +200,15 @@ def _find_price(d, depth=0):
                 p = _find_price(v, depth + 1)
                 if p:
                     return p
+    return None
+
+def _find_title(o):
+    for k in TITLE_KEYS:
+        if isinstance(o.get(k), str) and len(o[k]) >= 8:
+            return o[k]
+    for k, v in o.items():
+        if _TK.search(k) and not _TX.search(k) and isinstance(v, str) and 8 <= len(v) <= 250 and not v.startswith("http"):
+            return v
     return None
 
 def _find_url(d):
@@ -211,7 +241,7 @@ def from_embedded(soup, base, cur):
     out, seen = [], set()
     for blob in _json_blobs(soup):
         for o in _walk(blob):
-            title = next((o[k] for k in TITLE_KEYS if isinstance(o.get(k), str) and len(o[k]) >= 8), None)
+            title = _find_title(o)
             if not title:
                 continue
             price = _find_price(o)
@@ -234,7 +264,7 @@ def extract_html(html, market, base):
     soup = BeautifulSoup(html, "lxml")
     cur = market["currency"]
     for fn in (lambda: from_jsonld(soup, base, cur), lambda: from_selectors(soup, market.get("sel"), base, cur), lambda: from_embedded(soup, base, cur),
-               lambda: from_heuristic(soup, base, cur)):
+               lambda: from_heuristic(soup, base, cur, market.get("fa"))):
         try:
             r = fn()
         except Exception:

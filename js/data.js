@@ -18,6 +18,24 @@ async function http(path,opt,retry=1){let r;try{r=await fetch(BACKEND+path,Objec
  if(retry&&BACKEND.indexOf("127.0.0.1")>0){try{await ensureBackend()}catch(n){const x=Error("Backend is not running and could not be started automatically ("+n.message+"). Run native/install.bat (or install.sh) once, then restart the browser.");x.failed=[];throw x}return http(path,opt,0)}
  const x=Error("Backend unreachable at "+BACKEND);x.failed=[];throw x}
  let j=null;try{j=await r.json()}catch(e){}return{r,j}}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function pool(n){let a=0;const q=[];const nx=()=>{if(a<n&&q.length){a++;const[f,s,j]=q.shift();f().then(s,j).finally(()=>{a--;nx()})}};return f=>new Promise((s,j)=>{q.push([f,s,j]);nx()})}
+const fetchPool=pool(8),tabPool=pool(4);
+const CUR="(?:[$€£¥₹₩₽₫฿]|USD|تومان|ریال|руб|円|원|元)";
+const LOADED=new RegExp(CUR+"\\s?\\d|\\d[\\d,.٬٫]{2,}\\s?"+CUR+"|[\\d۰-۹]{1,3}(?:[,٬][\\d۰-۹]{3}){1,}","g");
+function looksLoaded(h){if(!h)return false;const t=h.replace(/<(script|style)[\s\S]*?<\/\1>/gi," ");return(t.match(LOADED)||[]).length>=4||(h.match(/"(?:selling_|final_|sale_)?price"\s*:\s*"?\d/gi)||[]).length>=4}
+function clean(h){return(h||"").replace(/<!--[\s\S]*?-->/g,"").replace(/<(style|svg|noscript)\b[\s\S]*?<\/\1>/gi,"").replace(/<script\b(?![^>]*(?:ld\+json|application\/json|__NEXT_DATA__))[\s\S]*?<\/script>/gi,"").slice(0,3500000)}
+async function fetchHtml(u){const c=new AbortController(),t=setTimeout(()=>c.abort(),20000);try{const r=await fetch(u,{signal:c.signal,credentials:"include",redirect:"follow"});return{status:r.status,html:await r.text(),url:r.url}}finally{clearTimeout(t)}}
+async function tabHtml(u,ms=35000){const tab=await chrome.tabs.create({url:u,active:false}),t0=Date.now();let html="";
+ try{while(Date.now()-t0<ms){await sleep(1000);const t=await chrome.tabs.get(tab.id);if(t.status!=="complete"&&Date.now()-t0<ms-8000)continue;
+  try{const[r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>{scrollBy(0,innerHeight*2);return document.documentElement.outerHTML}});html=(r&&r.result)||""}catch(e){if(t.status==="complete"&&Date.now()-t0>4000)break;continue}
+  if(looksLoaded(html)&&Date.now()-t0>2500)break}}finally{chrome.tabs.remove(tab.id).catch(()=>{})}return html}
+async function grab(m){const tr=[];let last={key:m.key,status:0,html:"",url:m.urls[0]};
+ for(const u of m.urls){let got=null;
+  if(!m.render){try{const r=await fetchPool(()=>fetchHtml(u));tr.push("fetch HTTP "+r.status);got=r}catch(e){tr.push("fetch failed: "+e.message)}}
+  if(!got||!looksLoaded(got.html)){try{const h=await tabPool(()=>tabHtml(u));tr.push("tab "+h.length+"B");if(h)got={status:200,html:h,url:u}}catch(e){tr.push("tab failed: "+e.message)}}
+  if(got){last=Object.assign({key:m.key},got);if(looksLoaded(got.html))break}}
+ last.html=clean(last.html);last.trace=tr.join(" > ");return last}
 function build(p,mi,res){const r=rng(p.id+mi),now=Date.now()/1000,
  offers=res.offers.map(o=>({marketplace:o.marketplace,seller:o.seller,title:o.title,price:o.price,age:Math.max(0,Math.round((now-res.scraped_at)/60)),match:o.match,why:o.why,url:o.url})),
  pr=offers.filter(o=>o.match!="unverified").map(o=>o.price),b=med(pr.length?pr:offers.map(o=>o.price));let h=[],v=b*.9;for(let i=0;i<90;i++){v*=1+(r()-.46)*.025;h.push(v)}const k=b/h[89];h=h.map(x=>x*k);
@@ -26,7 +44,10 @@ function build(p,mi,res){const r=rng(p.id+mi),now=Date.now()/1000,
  el=-(1.2+r()*1.1);return{b,h,offers,cost,dem,pts,el,ci:[el-.35,el+.3],an:[12,33,58,74],fac:[["Competitor price",.82],["Exchange rate",.64],["Seasonality",.41],["Promotions",.35],["Stock-outs",.18]],stage:["Growth","Maturity","Introduction"][mi%3],rel:Math.round(70+r()*25),failed:res.failed_markets||[]}}
 const API={products:async()=>{const{r,j}=await http("/api/products");if(!r.ok)throw Error("products failed");return j},
  analysis:async(pid,mi)=>{const p=PRODUCTS.find(x=>x.id==pid);if(!p)throw Error("Product not found");
-  const{r,j}=await http("/api/scrape",{method:"POST",body:JSON.stringify({product:{id:p.id,title:p.title,sku:p.sku,models:p.models,source:p.source||""},model_idx:mi})});
+  const q=(p.title+(p.models[mi]&&p.models[mi]!=="Default"?" "+p.models[mi]:"")).trim();
+  const pl=await http("/api/plan?q="+encodeURIComponent(q));if(!pl.r.ok){const x=Error("Backend plan failed (HTTP "+pl.r.status+")");x.failed=[];throw x}
+  const pages=await Promise.all(pl.j.markets.map(m=>grab(m).catch(e=>({key:m.key,status:0,html:"",trace:"grab failed: "+e.message}))));
+  const{r,j}=await http("/api/ingest",{method:"POST",body:JSON.stringify({product:{id:p.id,title:p.title,sku:p.sku,models:p.models,source:p.source||""},model_idx:mi,query:q,pages})});
   if(j&&r.ok)return build(p,mi,j);
   const x=Error((j&&j.message)||"Scrape failed (HTTP "+r.status+")");x.failed=(j&&j.failed_markets)||[];x.partial=j&&j.offers&&j.offers.length?{p,mi,res:j}:null;throw x},
  fx:()=>({USD:608500,EUR:661200,CNY:87200,AED:165700})};

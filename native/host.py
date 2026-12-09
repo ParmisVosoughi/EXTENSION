@@ -7,6 +7,14 @@ HOST = "com.pricemind.host"
 HERE = os.path.dirname(os.path.abspath(__file__))
 BACK = os.path.join(os.path.dirname(HERE), "backend")
 PORT = int(os.environ.get("PM_PORT", 8787))
+_vp = os.path.join(BACK, "venv", "Scripts", "python.exe") if os.name == "nt" else os.path.join(BACK, "venv", "bin", "python")
+PY = _vp if os.path.exists(_vp) else sys.executable
+
+def log(*a):
+    try:
+        open(os.path.join(HERE, "host.log"), "a", encoding="utf-8").write(time.strftime("%H:%M:%S ") + " ".join(str(x) for x in a) + "\n")
+    except OSError:
+        pass
 
 def install():
     home, win = os.path.expanduser("~"), os.name == "nt"
@@ -33,7 +41,7 @@ def install():
             if os.path.isdir(b):
                 d = os.path.join(b, "NativeMessagingHosts"); os.makedirs(d, exist_ok=True)
                 json.dump(manifest, open(os.path.join(d, HOST + ".json"), "w"), indent=2); n += 1
-    print("PriceMind host registered for %d browser location(s). Restart your browser." % n)
+    print("PriceMind host registered for %d browser location(s) using %s.\nExpected extension ID: %s  (check chrome://extensions)\nRestart your browser." % (n, PY, EXT_ID))
 
 def send(o):
     b = json.dumps(o).encode()
@@ -50,18 +58,14 @@ def healthy():
         return False
 
 def deps_ok():
-    try:
-        import flask, bs4, lxml  # noqa
-        return True
-    except ImportError:
-        return False
+    return subprocess.run([PY, "-c", "import flask,bs4,lxml"], capture_output=True).returncode == 0
 
 def start():
     if healthy():
         return send({"status": "ready"})
     if not deps_ok() and not os.environ.get("PM_SKIP_PIP"):
         send({"status": "installing", "message": "Installing backend dependencies (first run only)..."})
-        subprocess.run([sys.executable, "-m", "pip", "install", "-r", os.path.join(BACK, "requirements.txt")], timeout=1800)
+        subprocess.run([PY, "-m", "pip", "install", "--default-timeout", "60", "--retries", "8", "-r", os.path.join(BACK, "requirements.txt")], timeout=3600)
     if not deps_ok():
         return send({"status": "error", "message": "Python packages missing (flask, beautifulsoup4, lxml). Run native/install.bat once."})
     log = open(os.path.join(BACK, "server.log"), "ab")
@@ -69,11 +73,11 @@ def start():
     if os.name == "nt":
         flags = 0x00000008 | 0x00000200 | 0x08000000   # DETACHED | NEW_PROCESS_GROUP | NO_WINDOW
         try:
-            p = subprocess.Popen([sys.executable, "app.py"], creationflags=flags | 0x01000000, **kw)   # + BREAKAWAY_FROM_JOB
+            p = subprocess.Popen([PY, "app.py"], creationflags=flags | 0x01000000, **kw)   # + BREAKAWAY_FROM_JOB
         except OSError:
-            p = subprocess.Popen([sys.executable, "app.py"], creationflags=flags, **kw)
+            p = subprocess.Popen([PY, "app.py"], creationflags=flags, **kw)
     else:
-        p = subprocess.Popen([sys.executable, "app.py"], start_new_session=True, **kw)
+        p = subprocess.Popen([PY, "app.py"], start_new_session=True, **kw)
     open(os.path.join(BACK, "server.pid"), "w").write(str(p.pid))
     for _ in range(80):
         if healthy():
@@ -92,7 +96,12 @@ if __name__ == "__main__":
             m = recv()
             if m is None:
                 break
+            log("received", m)
             if m.get("cmd") == "start":
-                start()
+                try:
+                    start()
+                except Exception as e:
+                    log("start failed", repr(e))
+                    send({"status": "error", "message": "host error: %r" % e})
             else:
                 send({"status": "error", "message": "unknown command"})

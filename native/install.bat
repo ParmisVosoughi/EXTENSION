@@ -6,8 +6,11 @@ if not defined PY (
   echo Python 3.10+ not found. Install it from python.org ^(tick "Add python.exe to PATH"^) and run this file again.
   pause & exit /b 1
 )
-"%PY%" -m pip install -r "%~dp0..\backend\requirements.txt"
-"%PY%" "%~dp0host.py" --install
+if not exist "%~dp0..\backend\venv\Scripts\python.exe" "%PY%" -m venv "%~dp0..\backend\venv"
+set "VPY=%~dp0..\backend\venv\Scripts\python.exe"
+if not exist "%VPY%" set "VPY=%PY%"
+"%VPY%" -m pip install --default-timeout 60 --retries 8 -r "%~dp0..\backend\requirements.txt"
+"%VPY%" "%~dp0host.py" --install
 echo.
-echo Done. Fully restart Chrome, then use the extension - the backend starts by itself.
+echo Done. Fully close Chrome, open it again, and load/reload the extension.
 pause

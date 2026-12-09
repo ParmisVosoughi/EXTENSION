@@ -9,6 +9,12 @@
 
 Chrome 116+ required.
 
+## v4 – how data is read / نحوه‌ی خواندن اطلاعات
+صفحات مارکت‌ها **داخل خود مرورگر تو** باز می‌شوند (fetch با دسترسی اکستنشن، و برای سایت‌های JS/ضدربات یک تب پس‌زمینه‌ی موقت) و HTML به بک‌اند (`POST /api/ingest`) فرستاده و آنجا استخراج، تطبیق و ذخیره می‌شود. بنابراین هر سایتی که در مرورگر تو (با VPN/پروکسی خودت) باز می‌شود، خوانده می‌شود. Torob/Digikala اول از API سمت سرور خوانده می‌شوند.
+Pages are loaded in your own browser (so your VPN/proxy/cookies apply) and POSTed to the backend for extraction. Sites that don't open in your Chrome (e.g. blocked in your country without VPN) are reported by name in the error.
+CLI/سمت‌سرور: `python check_markets.py "query"` (پروکسی: `PM_PROXY` یا فایل `backend/proxy.txt`).
+دستی: `start-backend.bat`.
+
 ## v3 – auto-start / اجرای خودکار بک‌اند
 یک بار `native/install.bat` (ویندوز) یا `native/install.sh` (مک/لینوکس) را اجرا کن و مرورگر را کامل ببند و باز کن. از آن به بعد با باز شدن مرورگر یا اولین استفاده از اکستنشن، بک‌اند خودش بالا می‌آید (Chrome/Edge/Brave، نیاز به Python 3.10+).
 Run `native/install.bat` / `install.sh` once and restart the browser; the extension then starts the backend itself via Native Messaging (log: `backend/server.log`).
