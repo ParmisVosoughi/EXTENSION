@@ -74,11 +74,12 @@ def resolve(b):
 def respond(pid, mi, query, keys, offers, failed):
     rid, ts = db.save_run(pid, mi, query, keys, offers, failed)
     body = shape(rid, ts, pid, mi, query, db.run_offers(rid), failed)
-    if failed:
+    body["failed_markets"] = failed
+    if failed and not body["offers"]:   # total failure only; partial results are a normal 200
         names = ", ".join(f["market"] for f in failed)
         return err(502, "extraction_failed", "Could not extract product data from: " + names,
                    **{k: v for k, v in body.items() if k != "failed_markets"}, failed_markets=failed)
-    return jsonify(ok=True, **body)
+    return jsonify(ok=True, partial=bool(failed), **body)
 
 @app.get("/api/plan")
 def plan():

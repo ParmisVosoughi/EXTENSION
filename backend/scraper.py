@@ -163,6 +163,17 @@ def scrape_market(m, query):
             raise RuntimeError(" || ".join(reasons) + (" | " + last if last else ""))
     return finish(m, raw, query)
 
+def classify(msg):
+    """blocked = site filtered/anti-bot/not loadable (turn on VPN); no_match = page ok but product absent; parse = layout unknown."""
+    m = (msg or "").lower()
+    if "could not load" in m or "no page received" in m or F.is_network_error(msg) or "fetch failed" in m:
+        return "unreachable"
+    if "blocked by anti-bot" in m or "403" in m or "access denied" in m:
+        return "blocked"
+    if "none matched" in m or "no matching products" in m:
+        return "no_match"
+    return "parse"
+
 def run_markets(ms, query, worker):
     offers, failed, done = [], [], set()
     ex = ThreadPoolExecutor(max_workers=WORKERS)
@@ -179,12 +190,12 @@ def run_markets(ms, query, worker):
             if res:
                 offers += res
             else:
-                failed.append(dict(market=m["name"], key=m["key"], reason=err, url=search_url(m, query)))
+                failed.append(dict(market=m["name"], key=m["key"], reason=err, kind=classify(err), url=search_url(m, query)))
     except Exception:
         pass
     for m in ms:
         if m["key"] not in done:
-            failed.append(dict(market=m["name"], key=m["key"], reason="timeout (total limit %ss)" % TOTAL_TIMEOUT, url=search_url(m, query)))
+            failed.append(dict(market=m["name"], key=m["key"], reason="timeout (total limit %ss)" % TOTAL_TIMEOUT, kind="timeout", url=search_url(m, query)))
     ex.shutdown(wait=False, cancel_futures=True)
     order = {m["key"]: i for i, m in enumerate(MARKETS)}
     failed.sort(key=lambda x: order[x["key"]])

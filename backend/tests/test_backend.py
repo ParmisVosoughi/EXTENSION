@@ -68,10 +68,10 @@ class A(unittest.TestCase):
         fetcher.fetch = fake_factory({"amazon": "captcha", "ebay": "net", "temu": "empty"}); scraper.F.fetch = fetcher.fetch
         r = self.c.post("/api/scrape", json=self.body())
         j = r.get_json()
-        self.assertEqual(r.status_code, 502); self.assertEqual(j["error"], "extraction_failed")
+        self.assertEqual(r.status_code, 200); self.assertTrue(j["partial"])
         names = sorted(f["market"] for f in j["failed_markets"])
         self.assertEqual(names, ["Amazon", "Temu", "eBay"])
-        self.assertIn("Amazon", j["message"]); self.assertIn("anti-bot", [f for f in j["failed_markets"] if f["key"] == "amazon"][0]["reason"])
+        self.assertIn("anti-bot", [f for f in j["failed_markets"] if f["key"] == "amazon"][0]["reason"])
         self.assertTrue(len(j["offers"]) > 20)
         self.assertEqual({o["key"] for o in j["offers"]} & {"amazon", "ebay", "temu"}, set())
     def test_all_ok_and_db(self):
@@ -98,7 +98,8 @@ class A(unittest.TestCase):
                  {"key": "flipkart", "status": 200, "html": HEUR.replace("Samsung Galaxy S25 Ultra 256GB Titanium", "Samsung Galaxy S25 Ultra 5G (Titanium Silverblue, 256 GB)")}]
         r = self.c.post("/api/ingest", json=dict(product={"id": "t2", "title": "Samsung Galaxy S25 Ultra", "models": ["256GB"]}, model_idx=0,
                                                  markets=["amazon", "ebay", "bestbuy", "flipkart", "torob"], pages=pages))
-        j = r.get_json(); self.assertEqual(r.status_code, 502)
+        j = r.get_json(); self.assertEqual(r.status_code, 200)
+        self.assertEqual({f["key"]: f["kind"] for f in j["failed_markets"]}, {"ebay": "blocked", "bestbuy": "unreachable"})
         self.assertEqual(sorted(f["key"] for f in j["failed_markets"]), ["bestbuy", "ebay"])
         self.assertEqual(sorted({o["key"] for o in j["offers"]}), ["amazon", "flipkart", "torob"])
         why = {f["key"]: f["reason"] for f in j["failed_markets"]}

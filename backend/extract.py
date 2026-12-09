@@ -309,7 +309,8 @@ def from_torob(text, base):
     return out
 
 API_HANDLERS = {   # (list of endpoint templates tried in order, parser)
-    "digikala": (["https://api.digikala.com/v1/search/?q={q}", "https://api.digikala.com/v1/search/?q={q}&page=1",
+    "digikala": (["https://api.digikala.com/v1/search/?q={q}", "https://api.digikala.com/v1/search/?q={q}&page=1", "https://api.digikala.com/v2/search/?q={q}",
+                  "https://api.digikala.com/v1/categories/search/?q={q}",
                   "https://api.digikala.com/v1/categories/mobile-phone/search/?q={q}"], from_digikala),
     "torob": (["https://api.torob.com/v4/base-product/search/?query={q}&page=0"], from_torob),
 }
