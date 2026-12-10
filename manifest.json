@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PriceMind - Pricing Intelligence",
-  "version": "4.0.0",
+  "version": "6.0.0",
   "description": "Market price intelligence: double-click a product title to analyse it. Starts its local backend automatically.",
   "minimum_chrome_version": "116",
   "action": {
@@ -24,9 +24,12 @@
   "permissions": [
     "contextMenus",
     "nativeMessaging",
+    "proxy",
     "scripting",
     "sidePanel",
-    "storage"
+    "storage",
+    "webRequest",
+    "webRequestAuthProvider"
   ],
   "content_scripts": [
     {
@@ -87,47 +90,7 @@
   "host_permissions": [
     "http://127.0.0.1:8787/*",
     "http://localhost:8787/*",
-    "*://*.amazon.com/*",
-    "*://*.alibaba.com/*",
-    "*://*.ebay.com/*",
-    "*://*.aliexpress.com/*",
-    "*://*.temu.com/*",
-    "*://*.walmart.com/*",
-    "*://*.mercadolibre.com/*",
-    "*://*.mercadolibre.com.mx/*",
-    "*://*.mercadolibre.com.ar/*",
-    "*://*.mercadolibre.com.br/*",
-    "*://*.jd.com/*",
-    "*://*.rakuten.co.jp/*",
-    "*://*.shopee.sg/*",
-    "*://*.shopee.com.my/*",
-    "*://*.shopee.co.th/*",
-    "*://*.shopee.ph/*",
-    "*://*.shopee.vn/*",
-    "*://*.shopee.co.id/*",
-    "*://*.lazada.sg/*",
-    "*://*.lazada.com.my/*",
-    "*://*.lazada.co.th/*",
-    "*://*.lazada.com.ph/*",
-    "*://*.lazada.vn/*",
-    "*://*.lazada.co.id/*",
-    "*://*.ozon.ru/*",
-    "*://*.wildberries.ru/*",
-    "*://*.flipkart.com/*",
-    "*://*.coupang.com/*",
-    "*://*.microcenter.com/*",
-    "*://*.pcpartpicker.com/*",
-    "*://*.bestbuy.com/*",
-    "*://*.bhphotovideo.com/*",
-    "*://*.torob.com/*",
-    "*://*.digikala.com/*",
-    "*://*.asangsm.com/*",
-    "*://*.technolife.com/*",
-    "*://*.technolife.ir/*",
-    "*://*.plazadigital.ir/*",
-    "*://*.parstellshop.com/*",
-    "*://*.shopee.com/*",
-    "*://*.lazada.com/*"
+    "<all_urls>"
   ],
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwLVV7yBh1y6TyKf6pMIlpIZh6wocVfaLxzo3A+RQSL51eluBwYieenE5SCOYxj7fXl35nQ0z1YucSNunnzN4GJ+uL8uUnrRorQbAqSaTNsQ6K+SoJ51x5YTZ0eaojGc09S5ioeErGRpv9nxnj6awREg/sIA7me5yxEp98dOVa1uIIexq4XgNBsg6iBYmZdBv4lFUncPYWMSdwEOJ8iHP36ssl6pfI1JfBU9WTXYxi/2yjC/PVTUPmJcslD3LZ8tp84RU4VAWW83LuN85vonVc1KQZvoUXubp1YK2UaEofS4B70l/qXxs3CKZEbyI/CHWWR8htUNGqZu9u8Z9y3hqtQIDAQAB"
 }

@@ -1,5 +1,5 @@
 /* State, navigation and shared chart/UI helpers */
-const S={lang:(()=>{try{return localStorage.getItem('pm-lang')||'en'}catch(e){return'en'}})(),pid:null,mi:0,route:"dash",cur:"T",range:30,mk:"All",inc:false,sort:["price",1],col:false,dd:null,q:"",modal:null,d:null,st:"empty"};
+const S={lang:(()=>{try{return localStorage.getItem('pm-lang')||'en'}catch(e){return'en'}})(),pid:null,mi:0,route:"dash",cur:"T",range:30,mk:"All",inc:false,sort:["price",1],irFirst:true,col:false,dd:null,q:"",modal:null,d:null,st:"empty"};
 const NAV=[["dash","Dashboard","▦"],["product","Product Intelligence","◈"],["currency","Currency Intelligence","$"],["decision","Pricing Decision","★"],["|","Analytics modules"],["audit","Data Audit","✓"],["shock","Cost Shock","⚡"],["demand","Demand Elasticity","≈"],["pel","Price Elasticity","↘"],["eel","Estimated Elasticity","±"],["interm","Intermittent Demand","▮"],["life","Product Life Cycle","◔"],["floor","Profit Margin Floor","▁"],["conf","Conformal Prediction","▒"],["resv","Reservation Price","◎"],["worst","Worst-case Revenue","▼"],["conf2","Confounding Analysis","⌗"],["anom","Price Anomalies","!"]];
 const $=s=>document.querySelector(s),P=()=>PRODUCTS.find(p=>p.id==S.pid);
 const fp=v=>{const r=S.cur=="R";return Math.round(v*1e6*(r?10:1)).toLocaleString("en-US")+" "+(r?"Rial":"Toman")};

@@ -15,6 +15,10 @@ DK = json.dumps({"data": {"products": [{"id": 5, "title_fa": "گوشی سامس�
      "default_variant": {"price": {"selling_price": 750000000}}, "images": {"main": {"url": ["http://i/1.jpg"]}}}]}})
 TB = json.dumps({"results": [{"name1": "Samsung Galaxy S25 Ultra 256GB", "price": 74000000, "shop_text": "ShopX", "random_key": "abc"}]})
 
+TORPAGE = '<script type="application/ld+json">%s</script>' % json.dumps({"@type": "Product", "name": "گوشی سامسونگ Galaxy S25 Ultra 256GB", "offers": {
+    "@type": "AggregateOffer", "offers": [{"@type": "Offer", "price": 740000000, "priceCurrency": "IRR", "url": "https://api.torob.com/r/1", "seller": {"name": "دیجی‌شاپ"}},
+                                         {"@type": "Offer", "price": 750000000, "priceCurrency": "IRR", "url": "https://api.torob.com/r/2", "seller": {"name": "موبایل‌سنتر"}}]}})
+
 class T(unittest.TestCase):
     def test_price_parsing(self):
         self.assertEqual(extract.to_number("1,199.99"), 1199.99)
@@ -46,8 +50,11 @@ class T(unittest.TestCase):
         self.assertIsNone(scraper.match(Q, "Phone Case for Galaxy")[1])
 
 def fake_factory(fail):
-    def fake(url, mode="fast", timeout=25, raw=False):
+    def fake(url, mode="fast", timeout=25, raw=False, direct=False):
         host = url.split("/")[2]
+        if "tgju" in host: return 200, '<tr data-market-nameslug="price_dollar_rl" data-price="1,864,000">'
+        if "er-api" in host: return 200, json.dumps({"rates": {"USD": 1, "EUR": .9}})
+        if host == "torob.com" and "/p/" in url: return 200, TORPAGE
         if "api.digikala.com" in url: return 200, DK
         if "api.torob.com" in url: return 200, TB
         for k, why in fail.items():
@@ -126,4 +133,47 @@ class A(unittest.TestCase):
         self.assertEqual((r[0]["price"], r[0]["currency"]), (75000000.0, "IRT"))
         nd = '<script id="__NEXT_DATA__" type="application/json">%s</script>' % json.dumps({"a": [{"persianTitle": "گوشی سامسونگ Galaxy S25 Ultra 512GB", "finalPrice": "75,500,000", "href": "/p/9"}]})
         self.assertEqual(extract.extract_html(nd, BY_KEY["technolife"], "https://www.technolife.com/")[0]["price"], 75500000.0)
+class N(unittest.TestCase):
+    def setUp(self):
+        self.c = appmod.app.test_client(); fetcher.fetch = fake_factory({}); scraper.F.fetch = fetcher.fetch
+        import fx, db; fx.F = fetcher; self.fx, self.db = fx, db
+        for k in ("usd_toman_auto", "usd_toman_manual", "usd_toman_fail", "cross_rates", "cross_fail"): db.set_setting(k, None)
+    def test_fx_live_and_manual(self):
+        s = self.fx.snapshot(); self.assertEqual((s["usd_toman"], s["source"]), (186400.0, "tgju.org"))
+        r = self.c.post("/api/settings", json={"usd_toman_manual": 200000}); self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.c.get("/api/fx").get_json()["usd_toman"], 200000.0)
+        self.assertEqual(self.c.post("/api/settings", json={"usd_toman_manual": 5}).status_code, 400)
+        usd, toman = self.fx.convert(100, "USD", self.fx.snapshot()); self.assertEqual(toman, 20000000.0)
+        self.assertEqual(self.fx.convert(750000000, "IRR", self.fx.snapshot())[1], 75000000.0)
+    def test_proxy_settings_roundtrip(self):
+        self.c.post("/api/settings", json={"proxy": {"enabled": True, "type": "socks5", "host": "127.0.0.1", "port": 10808, "user": "a", "pass": "p@ss"}})
+        self.assertNotIn("pass", self.c.get("/api/settings").get_json()["proxy"])
+        self.assertEqual(fetcher.proxy_url(self.db.get_setting("proxy")), "socks5://a:p%40ss@127.0.0.1:10808")
+        self.c.post("/api/settings", json={"proxy": {"enabled": False}})
+        self.assertIsNone(fetcher.proxy_url(self.db.get_setting("proxy")))
+    def test_torob_sellers_and_ir_first_fields(self):
+        r = self.c.post("/api/ingest", json=dict(product={"id": "t9", "title": "Samsung Galaxy S25 Ultra", "models": ["256GB"]}, model_idx=0,
+                                                markets=["torob"], pages=[])).get_json()
+        sellers = sorted(o["seller"] for o in r["offers"]); self.assertEqual(sellers, ["دیجی‌شاپ", "موبایل‌سنتر"])
+        self.assertEqual({o["region"] for o in r["offers"]}, {"IR"}); self.assertAlmostEqual(r["offers"][0]["price"], 74.0, places=3)
+        self.assertEqual(r["fx"]["source"], "tgju.org")
+    def test_not_found_is_not_a_failure(self):
+        pg = [{"key": "bh", "status": 200, "html": HEUR.replace("Samsung Galaxy S25 Ultra 256GB Titanium", "Samsung 16 Galaxy Book6 Ultra Laptop")}]
+        r = self.c.post("/api/ingest", json=dict(product={"id": "t9", "title": "Samsung Galaxy S25 Ultra", "models": ["256GB"]}, model_idx=0, markets=["bh"], pages=pg))
+        j = r.get_json(); self.assertEqual(r.status_code, 200); self.assertEqual(j["failed_markets"], []); self.assertEqual(j["not_found"][0]["key"], "bh")
+        empty = [{"key": "bh", "status": 200, "html": "<html><body>" + "x " * 1500 + "<p>No results found for your search</p></body></html>"}]
+        j = self.c.post("/api/ingest", json=dict(product={"id": "t9", "title": "A B", "models": ["x"]}, model_idx=0, markets=["bh"], pages=empty, dry=True)).get_json()
+        self.assertEqual(j["not_found"][0]["kind"], "empty")
+        tiny = [{"key": "bestbuy", "status": 200, "html": "<title>Access Denied</title>"}]
+        j = self.c.post("/api/ingest", json=dict(product={"id": "t9", "title": "A B", "models": ["x"]}, model_idx=0, markets=["bestbuy"], pages=tiny, dry=True)).get_json()
+        self.assertEqual(j["failed_markets"][0]["kind"], "blocked")
+    def test_unit_fix_and_multi_page(self):
+        snap = self.fx.snapshot()
+        def o(k, p): return dict(key=k, region="IR", price=p, price_usd=p, price_orig=p, why="x")
+        offs = [o("a", 70), o("a", 72), o("b", 71), o("c", 725), o("c", 730)]
+        scraper.fix_units(offs, snap); self.assertAlmostEqual(offs[3]["price"], 72.5)
+        ladder = scraper.ladder("Samsung Galaxy S25 Ultra 256GB Titanium Black", BY_KEY["asangsm"]); self.assertEqual(ladder[0], "سامسونگ گلکسی S25 اولترا")
+        pages = [{"key": "amazon", "status": 200, "html": "<html></html>" * 400}, {"key": "amazon", "url": "https://amazon.com/s", "status": 200, "html": LD}]
+        o2, f2, n2 = scraper.ingest("Samsung Galaxy S25 Ultra 256GB", pages, ["amazon"], snap); self.assertEqual((len(o2), f2), (1, []))
+
 if __name__ == "__main__": unittest.main(verbosity=2)

@@ -26,29 +26,45 @@ const LOADED=new RegExp(CUR+"\\s?\\d|\\d[\\d,.٬٫]{2,}\\s?"+CUR+"|[\\d۰-۹]{1,
 function looksLoaded(h){if(!h)return false;const t=h.replace(/<(script|style)[\s\S]*?<\/\1>/gi," ");return(t.match(LOADED)||[]).length>=4||(h.match(/"(?:selling_|final_|sale_)?price"\s*:\s*"?\d/gi)||[]).length>=4}
 function clean(h){return(h||"").replace(/<!--[\s\S]*?-->/g,"").replace(/<(style|svg|noscript)\b[\s\S]*?<\/\1>/gi,"").replace(/<script\b(?![^>]*(?:ld\+json|application\/json|__NEXT_DATA__))[\s\S]*?<\/script>/gi,"").slice(0,3500000)}
 async function fetchHtml(u){const c=new AbortController(),t=setTimeout(()=>c.abort(),20000);try{const r=await fetch(u,{signal:c.signal,credentials:"include",redirect:"follow"});return{status:r.status,html:await r.text(),url:r.url}}finally{clearTimeout(t)}}
-async function tabHtml(u,ms=35000){const tab=await chrome.tabs.create({url:u,active:false}),t0=Date.now();let html="";
+async function tabHtml_old(u,ms=35000){const tab=await chrome.tabs.create({url:u,active:false}),t0=Date.now();let html="";
  try{while(Date.now()-t0<ms){await sleep(1000);const t=await chrome.tabs.get(tab.id);if(t.status!=="complete"&&Date.now()-t0<ms-8000)continue;
   try{const[r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>{scrollBy(0,innerHeight*2);return document.documentElement.outerHTML}});html=(r&&r.result)||""}catch(e){if(t.status==="complete"&&Date.now()-t0>4000)break;continue}
   if(looksLoaded(html)&&Date.now()-t0>2500)break}}finally{chrome.tabs.remove(tab.id).catch(()=>{})}return html}
-async function grab(m){const tr=[];let last={key:m.key,status:0,html:"",url:m.urls[0]};
- for(const u of m.urls){let got=null;
+async function tabHtml(u,ms=40000){const tab=await chrome.tabs.create({url:u,active:false}),t0=Date.now();let html="",prev=0,stable=0;
+ try{while(Date.now()-t0<ms){await sleep(1200);const t=await chrome.tabs.get(tab.id);if(t.status!=="complete"&&Date.now()-t0<ms-8000)continue;
+  try{const[r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>{scrollBy(0,Math.max(700,innerHeight));return document.documentElement.outerHTML}});html=(r&&r.result)||""}catch(e){if(t.status==="complete"&&Date.now()-t0>4000)break;continue}
+  const L=html.length;stable=Math.abs(L-prev)<L*.02?stable+1:0;prev=L;
+  if(looksLoaded(html)&&Date.now()-t0>4000&&stable>=2)break}}finally{chrome.tabs.remove(tab.id).catch(()=>{})}return html}
+async function grab(m,urls){urls=urls||m.urls.slice(0,1);const tr=[];let last={key:m.key,status:0,html:"",url:urls[0]};
+ for(const u of urls){let got=null;
   if(!m.render){try{const r=await fetchPool(()=>fetchHtml(u));tr.push("fetch HTTP "+r.status);got=r}catch(e){tr.push("fetch failed: "+e.message)}}
   if(!got||!looksLoaded(got.html)){try{const h=await tabPool(()=>tabHtml(u));tr.push("tab "+h.length+"B");if(h)got={status:200,html:h,url:u}}catch(e){tr.push("tab failed: "+e.message)}}
   if(got){last=Object.assign({key:m.key},got);if(looksLoaded(got.html))break}}
  last.html=clean(last.html);last.trace=tr.join(" > ");return last}
 function build(p,mi,res){const r=rng(p.id+mi),now=Date.now()/1000,
- offers=res.offers.map(o=>({id:o.url||o.title,key:o.key,marketplace:o.marketplace,seller:o.seller,title:o.title,price:o.price,updated:o.updated_ts||res.scraped_at,ukind:o.updated_kind,match:o.match,why:o.why,url:o.url})),
+ offers=res.offers.map(o=>({id:o.url||o.title,key:o.key,region:o.region,marketplace:o.marketplace,seller:o.seller,title:o.title,price:o.price,updated:o.updated_ts||res.scraped_at,ukind:o.updated_kind,match:o.match,why:o.why,url:o.url})),
  pr=offers.filter(o=>o.match!="unverified"&&o.match!="rejected").map(o=>o.price),b=med(pr.length?pr:offers.map(o=>o.price));let h=[],v=b*.9;for(let i=0;i<90;i++){v*=1+(r()-.46)*.025;h.push(v)}const k=b/h[89];h=h.map(x=>x*k);
  const cost=h.map((x,i)=>x*.78*(1+Math.sin(i/9)*.02+(i>70?.05:0))),dem=h.map((x,i)=>r()<.25?0:Math.round(12+r()*14-(x-b)*.5)),
  pts=Array.from({length:28},()=>{const pr=b*(.9+r()*.2);return[pr,Math.max(2,60-(pr-b)*2.2*(1+mi*.3)+(r()-.5)*10)]}),
- el=-(1.2+r()*1.1);return{b,h,offers,cost,dem,pts,el,ci:[el-.35,el+.3],an:[12,33,58,74],fac:[["Competitor price",.82],["Exchange rate",.64],["Seasonality",.41],["Promotions",.35],["Stock-outs",.18]],stage:["Growth","Maturity","Introduction"][mi%3],rel:Math.round(70+r()*25),failed:res.failed_markets||[]}}
+ el=-(1.2+r()*1.1);return{b,h,offers,cost,dem,pts,el,ci:[el-.35,el+.3],an:[12,33,58,74],fac:[["Competitor price",.82],["Exchange rate",.64],["Seasonality",.41],["Promotions",.35],["Stock-outs",.18]],stage:["Growth","Maturity","Introduction"][mi%3],rel:Math.round(70+r()*25),failed:res.failed_markets||[],nf:res.not_found||[],fx:res.fx||null}}
+let FXV={USD:1864000,EUR:2000000,CNY:260000,AED:508000},FXI=null;
+function setFx(f){if(f&&f.rates_rial)FXV=f.rates_rial;FXI=f}
 const API={products:async()=>{const{r,j}=await http("/api/products");if(!r.ok)throw Error("products failed");return j},
  analysis:async(pid,mi)=>{const p=PRODUCTS.find(x=>x.id==pid);if(!p)throw Error("Product not found");
   const q=(p.title+(p.models[mi]&&p.models[mi]!=="Default"?" "+p.models[mi]:"")).trim();
   const pl=await http("/api/plan?q="+encodeURIComponent(q));if(!pl.r.ok){const x=Error("Backend plan failed (HTTP "+pl.r.status+")");x.failed=[];throw x}
-  const pages=await Promise.all(pl.j.markets.map(m=>grab(m).catch(e=>({key:m.key,status:0,html:"",trace:"grab failed: "+e.message}))));
-  const{r,j}=await http("/api/ingest",{method:"POST",body:JSON.stringify({product:{id:p.id,title:p.title,sku:p.sku,models:p.models,source:p.source||""},model_idx:mi,query:q,pages})});
+  const prod={id:p.id,title:p.title,sku:p.sku,models:p.models,source:p.source||""},base={product:prod,model_idx:mi,query:q},post=o=>http("/api/ingest",{method:"POST",body:JSON.stringify(Object.assign({},base,o))});
+  const MS=pl.j.markets,pages=await Promise.all(MS.map(m=>grab(m).catch(e=>({key:m.key,status:0,html:"",trace:"grab failed: "+e.message}))));
+  let token=null;
+  try{let ev=await post({pages,dry:true});token=ev.j&&ev.j.token;
+   for(let rd=1;rd<=2&&ev.r.ok&&token;rd++){   // markets whose page loaded but showed nothing usable get the next (shorter / Persian-brand) search URL
+    const c=[...ev.j.failed_markets.filter(f=>f.kind==="parse"),...ev.j.not_found].map(f=>MS.find(m=>m.key===f.key)).filter(m=>m&&m.urls[rd]);
+    if(!c.length)break;const np=await Promise.all(c.map(m=>grab(m,[m.urls[rd]]).catch(e=>({key:m.key,status:0,html:"",trace:"grab failed: "+e.message}))));
+    ev=await post({token,pages:np,dry:true,markets:c.map(m=>m.key)})}}catch(e){token=null}
+  const{r,j}=await post(token?{token,pages:[]}:{pages});
+  if(j&&j.fx)setFx(j.fx);
   if(j&&r.ok)return build(p,mi,j);
-  const x=Error((j&&j.message)||"Scrape failed (HTTP "+r.status+")");x.failed=(j&&j.failed_markets)||[];x.partial=j&&j.offers&&j.offers.length?{p,mi,res:j}:null;throw x},
- fx:()=>({USD:608500,EUR:661200,CNY:87200,AED:165700})};
+  const x=Error((j&&j.message)||"Scrape failed (HTTP "+r.status+")");x.failed=(j&&j.failed_markets)||[];x.nf=(j&&j.not_found)||[];x.partial=j&&j.offers&&j.offers.length?{p,mi,res:j}:null;throw x},
+ fx:()=>FXV};
 API.products().then(l=>{l.forEach(x=>{if(!PRODUCTS.some(y=>y.id==x.id))PRODUCTS.push(x)})}).catch(()=>{});
+http("/api/fx").then(({r,j})=>{if(r.ok)setFx(j)}).catch(()=>{});

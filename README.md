@@ -9,6 +9,12 @@
 
 Chrome 116+ required.
 
+## v6
+- **Proxy (⚙ Network & rates، پایین صفحه):** لیست پروکسی مثل تلگرام؛ SOCKS5/HTTP، پیست‌کردن لینک `tg://socks?...`، Test. فقط مارکت‌های خارجی از پروکسی می‌روند، سایت‌های ایرانی مستقیم. (SOCKS5 با رمز در کروم ممکن نیست؛ SOCKS5 بدون رمز مثل V2Ray/Nekoray یا HTTP.)
+- **نرخ دلار:** نرخ بازار آزاد زنده از tgju.org (ذخیره در دیتابیس)، یا دستی از همان پنل؛ نرخ سایر ارزها از open.er-api.com. منبع نرخ بالای صفحه نمایش داده می‌شود.
+- Torob: نام فروشنده‌ها از صفحه‌ی محصول؛ فروشگاه‌های ایرانی اول لیست (دکمه‌ی 🇮🇷 Iranian first).
+- «Not listed in…» یعنی صفحه خوانده شد ولی کالا آنجا نیست (خطا حساب نمی‌شود)؛ خطای واقعی با 🔒 (فیلتر/بلاک) یا parse مشخص می‌شود.
+
 ## v4 – how data is read / نحوه‌ی خواندن اطلاعات
 صفحات مارکت‌ها **داخل خود مرورگر تو** باز می‌شوند (fetch با دسترسی اکستنشن، و برای سایت‌های JS/ضدربات یک تب پس‌زمینه‌ی موقت) و HTML به بک‌اند (`POST /api/ingest`) فرستاده و آنجا استخراج، تطبیق و ذخیره می‌شود. بنابراین هر سایتی که در مرورگر تو (با VPN/پروکسی خودت) باز می‌شود، خوانده می‌شود. Torob/Digikala اول از API سمت سرور خوانده می‌شوند.
 Pages are loaded in your own browser (so your VPN/proxy/cookies apply) and POSTed to the backend for extraction. Sites that don't open in your Chrome (e.g. blocked in your country without VPN) are reported by name in the error.

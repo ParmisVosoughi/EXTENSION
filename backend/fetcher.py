@@ -13,9 +13,23 @@ BLOCK_MARKERS = ("enter the characters you see", "api-services-support@amazon", 
                  "verify you are", "px-captcha", "/sorry/", "enable javascript and cookies")
 NET_MARKERS = ("Timeout", "DNSError", "SSLError", "Recv failure", "Connection was reset", "ConnectionError", "TLS connect", "URLError", "timed out", "Could not resolve")
 
+def proxy_url(cfg):
+    if not cfg or not cfg.get("enabled") or not cfg.get("host") or not cfg.get("port"):
+        return None
+    auth = ""
+    if cfg.get("user"):
+        from urllib.parse import quote as q
+        auth = q(cfg["user"], safe="") + (":" + q(cfg.get("pass", ""), safe="") if cfg.get("pass") else "") + "@"
+    return "%s://%s%s:%s" % ("socks5" if cfg.get("type") == "socks5" else "http", auth, cfg["host"], cfg["port"])
+
 def proxy():
-    """PM_PROXY env, then backend/proxy.txt, then the OS/VPN system proxy."""
-    p = os.environ.get("PM_PROXY")
+    """Proxy from Settings (dashboard) -> PM_PROXY env -> backend/proxy.txt -> OS/VPN system proxy."""
+    try:
+        import db
+        p = proxy_url(db.get_setting("proxy"))
+    except Exception:
+        p = None
+    p = p or os.environ.get("PM_PROXY")
     if not p:
         try:
             p = open(os.path.join(HERE, "proxy.txt"), encoding="utf-8").read().strip() or None
@@ -49,10 +63,12 @@ def _body(page, raw=False):
     h = getattr(page, "html_content", None)
     return h if isinstance(h, str) and h else t
 
-def _urllib(url, timeout):
+def _urllib(url, timeout, direct=False):
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36",
                                                "Accept": "text/html,application/json;q=0.9,*/*;q=0.8", "Accept-Language": "en-US,en;q=0.9,fa;q=0.8"})
-    p = proxy()
+    p = None if direct else proxy()
+    if p and p.startswith("socks"):
+        raise FetchError("SOCKS proxy needs Scrapling (pip install scrapling)")
     op = urllib.request.build_opener(urllib.request.ProxyHandler({"http": p, "https": p}) if p else urllib.request.ProxyHandler())
     try:
         with op.open(req, timeout=timeout) as r:
@@ -62,12 +78,12 @@ def _urllib(url, timeout):
     except Exception as e:
         raise FetchError("%s: %s" % (type(e).__name__, str(e)[:200])) from e
 
-def fetch(url, mode="fast", timeout=20, raw=False):
+def fetch(url, mode="fast", timeout=20, raw=False, direct=False):
     sc = _scrapling()
     if sc is None:
-        return _urllib(url, timeout)
+        return _urllib(url, timeout, direct)
     Fetcher, Stealthy = sc
-    px = proxy()
+    px = None if direct else proxy()
     kw = {"proxy": px} if px else {}
     try:
         if mode == "stealth":

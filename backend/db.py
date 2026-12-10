@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id 
 CREATE TABLE IF NOT EXISTS offers(id INTEGER PRIMARY KEY AUTOINCREMENT,run_id INTEGER,product_id TEXT,marketplace TEXT,key TEXT,seller TEXT,title TEXT,url TEXT,image TEXT,
  price_orig REAL,currency TEXT,price_usd REAL,price REAL,match TEXT,why TEXT,ts REAL);
 CREATE TABLE IF NOT EXISTS offer_state(url TEXT PRIMARY KEY,price REAL,first_ts REAL,changed_ts REAL,last_ts REAL);
+CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT);
 CREATE TABLE IF NOT EXISTS verdicts(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id TEXT,key TEXT,url TEXT,title TEXT,sig TEXT,verdict TEXT,ts REAL);
 CREATE INDEX IF NOT EXISTS ix_verd ON verdicts(product_id,key);
 CREATE INDEX IF NOT EXISTS ix_offers_run ON offers(run_id);CREATE INDEX IF NOT EXISTS ix_runs_p ON runs(product_id,model_idx,ts);""")
@@ -73,3 +74,14 @@ def add_verdict(pid, key, url, title, sig, verdict):
 def verdicts(pid):
     with conn() as c:
         return [dict(r) for r in c.execute("SELECT * FROM verdicts WHERE product_id=?", (pid,))]
+
+def get_setting(k, default=None):
+    with conn() as c:
+        r = c.execute("SELECT v FROM settings WHERE k=?", (k,)).fetchone()
+    return json.loads(r["v"]) if r else default
+def set_setting(k, v):
+    with _lock, conn() as c:
+        if v is None:
+            c.execute("DELETE FROM settings WHERE k=?", (k,))
+        else:
+            c.execute("INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, json.dumps(v)))

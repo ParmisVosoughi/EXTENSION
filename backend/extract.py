@@ -77,7 +77,13 @@ def _walk(o):
         for v in o:
             yield from _walk(v)
 
+def _offer_price(of):
+    ps = of.get("priceSpecification")
+    raw = of.get("price") or of.get("lowPrice") or (ps.get("price") if isinstance(ps, dict) else None)
+    return to_number(str(raw)) if raw not in (None, "") else None
+
 def from_jsonld(soup, base, cur):
+    """schema.org Product(s); every offer inside (AggregateOffer.offers / offers list) becomes one item with its seller."""
     out = []
     for s in soup.find_all("script", type="application/ld+json"):
         try:
@@ -91,21 +97,24 @@ def from_jsonld(soup, base, cur):
             if "Product" not in t or not isinstance(name, str):
                 continue
             offers = o.get("offers")
-            offers = offers[0] if isinstance(offers, list) and offers else offers
-            if not isinstance(offers, dict):
-                continue
-            ps = offers.get("priceSpecification")
-            raw = offers.get("price") or offers.get("lowPrice") or (ps.get("price") if isinstance(ps, dict) else None)
-            v = to_number(str(raw)) if raw not in (None, "") else None
-            if not v:
-                continue
+            offers = offers if isinstance(offers, list) else [offers] if isinstance(offers, dict) else []
+            flat = []
+            for of in offers:
+                if isinstance(of, dict):
+                    sub = of.get("offers")
+                    flat += [x for x in sub if isinstance(x, dict)] if isinstance(sub, list) and sub else [of]
             img = o.get("image")
             img = img[0] if isinstance(img, list) and img else img
             img = img.get("url") if isinstance(img, dict) else img
-            seller = (offers.get("seller") or {}).get("name") if isinstance(offers.get("seller"), dict) else ""
-            out.append(dict(title=name.strip(), price=v, currency=offers.get("priceCurrency") or cur,
-                            url=urljoin(base, o.get("url") or offers.get("url") or base), image=urljoin(base, img) if isinstance(img, str) else "",
-                            seller=seller or ""))
+            for of in flat:
+                v = _offer_price(of)
+                if not v:
+                    continue
+                sl = of.get("seller")
+                seller = (sl.get("name") if isinstance(sl, dict) else sl) or ""
+                out.append(dict(title=name.strip(), price=v, currency=of.get("priceCurrency") or cur,
+                                url=urljoin(base, of.get("url") or o.get("url") or base),
+                                image=urljoin(base, img) if isinstance(img, str) else "", seller=seller if isinstance(seller, str) else ""))
     return out
 
 def from_selectors(soup, sel, base, cur):
@@ -134,18 +143,27 @@ def _bare_price(txt, cur):
     v = to_number(m.group(1)) if m else None
     return (v, cur) if v and v >= 100000 else (None, cur)
 
+def _title_for(a):
+    """Product title for a card link: title attr, inner heading / title-ish element, image alt, then the link text."""
+    c = [a.get("title")]
+    for sel in ("h1,h2,h3,h4", "[class*=title],[class*=name]"):
+        el = a.select_one(sel)
+        c.append(_txt(el) if el else "")
+    img = a.find("img")
+    c += [img.get("alt") if img else "", _txt(a)]
+    for x in c:
+        x = (x or "").strip()
+        if 12 <= len(x) <= 300:
+            return x
+    return ""
+
 def from_heuristic(soup, base, cur, fa=False):
     out, seen = [], set()
     for a in soup.find_all("a", href=True):
         href = a["href"]
         if href.startswith(("#", "javascript:")):
             continue
-        title = a.get("title") or _txt(a)
-        img = a.find("img")
-        if len(title) < 12 and img is not None:
-            title = img.get("alt") or title
-        if len(title) > 300:
-            continue
+        title = _title_for(a)
         inside = bool(PRICE_RE.search(title))      # price sits inside the link text itself
         if inside:
             title = re.sub(r"\s+", " ", PRICE_RE.sub(" ", title)).strip()
@@ -323,6 +341,8 @@ def from_torob(text, base):
         if not title or not price:
             continue
         url = r.get("web_client_absolute_url") or ("https://torob.com/p/%s/" % r.get("random_key"))
+        if url.startswith("/"):
+            url = "https://torob.com" + url
         out.append(dict(title=title, price=float(price), currency="IRT", url=url, image=r.get("image_url") or "",
                         seller=r.get("shop_text") or r.get("shop_name") or "Torob", ts=_first_ts(r)))
     return out
