@@ -104,6 +104,16 @@ class A(unittest.TestCase):
         self.assertEqual(sorted({o["key"] for o in j["offers"]}), ["amazon", "flipkart", "torob"])
         why = {f["key"]: f["reason"] for f in j["failed_markets"]}
         self.assertIn("anti-bot", why["ebay"]); self.assertIn("browser", why["bestbuy"])
+    def test_verdict_learning_and_updated(self):
+        fetcher.fetch = fake_factory({}); scraper.F.fetch = fetcher.fetch
+        j = self.c.post("/api/scrape", json=self.body()).get_json()
+        o = [x for x in j["offers"] if x["key"] == "amazon"][0]
+        self.assertIn(o["updated_kind"], ("first_seen", "price_change", "source")); self.assertTrue(o["updated_ts"])
+        r = self.c.post("/api/match", json=dict(product_id="t1", key="amazon", url=o["url"], title=o["title"], verdict="rejected"))
+        self.assertEqual(r.status_code, 200)
+        j2 = self.c.post("/api/scrape", json=self.body()).get_json()
+        self.assertTrue(all(x["match"] == "rejected" for x in j2["offers"] if x["key"] == "amazon" and x["title"] == o["title"]))
+        self.assertEqual(self.c.post("/api/match", json={"verdict": "x"}).status_code, 400)
     def test_persian_matching(self):
         q = "Samsung Galaxy S25 Ultra 512GB Titanium Gray"
         self.assertEqual(scraper.match(q, "گوشی موبایل سامسونگ مدل Galaxy S25 Ultra دو سیم کارت ظرفیت 512 گیگابایت", True)[1][0], "confirmed")

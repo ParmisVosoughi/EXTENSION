@@ -10,7 +10,13 @@ CREATE TABLE IF NOT EXISTS products(id TEXT PRIMARY KEY,title TEXT NOT NULL,sku 
 CREATE TABLE IF NOT EXISTS runs(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id TEXT,model_idx INTEGER,query TEXT,ts REAL,ok INTEGER,failed TEXT,markets TEXT);
 CREATE TABLE IF NOT EXISTS offers(id INTEGER PRIMARY KEY AUTOINCREMENT,run_id INTEGER,product_id TEXT,marketplace TEXT,key TEXT,seller TEXT,title TEXT,url TEXT,image TEXT,
  price_orig REAL,currency TEXT,price_usd REAL,price REAL,match TEXT,why TEXT,ts REAL);
+CREATE TABLE IF NOT EXISTS offer_state(url TEXT PRIMARY KEY,price REAL,first_ts REAL,changed_ts REAL,last_ts REAL);
+CREATE TABLE IF NOT EXISTS verdicts(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id TEXT,key TEXT,url TEXT,title TEXT,sig TEXT,verdict TEXT,ts REAL);
+CREATE INDEX IF NOT EXISTS ix_verd ON verdicts(product_id,key);
 CREATE INDEX IF NOT EXISTS ix_offers_run ON offers(run_id);CREATE INDEX IF NOT EXISTS ix_runs_p ON runs(product_id,model_idx,ts);""")
+    with conn() as c:
+        try: c.execute("ALTER TABLE offers ADD COLUMN src_ts REAL")
+        except sqlite3.OperationalError: pass
 def upsert_product(p):
     with _lock, conn() as c:
         c.execute("INSERT INTO products(id,title,sku,models,source,created) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,sku=excluded.sku,models=excluded.models,source=CASE WHEN excluded.source!='' THEN excluded.source ELSE source END",
@@ -24,12 +30,25 @@ def save_run(pid, mi, query, markets, offers, failed):
     with _lock, conn() as c:
         rid = c.execute("INSERT INTO runs(product_id,model_idx,query,ts,ok,failed,markets) VALUES(?,?,?,?,?,?,?)",
                         (pid, mi, query, ts, 0 if failed else 1, json.dumps(failed), json.dumps(markets))).lastrowid
-        c.executemany("INSERT INTO offers(run_id,product_id,marketplace,key,seller,title,url,image,price_orig,currency,price_usd,price,match,why,ts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                      [(rid, pid, o["marketplace"], o["key"], o["seller"], o["title"], o["url"], o["image"], o["price_orig"], o["currency"], o["price_usd"], o["price"], o["match"], o["why"], ts) for o in offers])
+        c.executemany("INSERT INTO offers(run_id,product_id,marketplace,key,seller,title,url,image,price_orig,currency,price_usd,price,match,why,ts,src_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      [(rid, pid, o["marketplace"], o["key"], o["seller"], o["title"], o["url"], o["image"], o["price_orig"], o["currency"], o["price_usd"], o["price"], o["match"], o["why"], ts, o.get("src_ts")) for o in offers])
+        for o in offers:   # remember when each listing's price last changed
+            r = c.execute("SELECT price FROM offer_state WHERE url=?", (o["url"],)).fetchone()
+            if not r:
+                c.execute("INSERT INTO offer_state VALUES(?,?,?,?,?)", (o["url"], o["price"], ts, ts, ts))
+            elif abs(r["price"] - o["price"]) > 1e-9:
+                c.execute("UPDATE offer_state SET price=?,changed_ts=?,last_ts=? WHERE url=?", (o["price"], ts, ts, o["url"]))
+            else:
+                c.execute("UPDATE offer_state SET last_ts=? WHERE url=?", (ts, o["url"]))
     return rid, ts
 def run_offers(rid):
     with conn() as c:
-        return [dict(r) for r in c.execute("SELECT * FROM offers WHERE run_id=? ORDER BY id", (rid,))]
+        rows = [dict(r) for r in c.execute("""SELECT o.*,s.first_ts,s.changed_ts FROM offers o LEFT JOIN offer_state s ON s.url=o.url
+                                              WHERE o.run_id=? ORDER BY o.id""", (rid,))]
+    for r in rows:   # best available "last updated" time: marketplace-reported > last price change > first seen
+        r["updated_ts"], r["updated_kind"] = ((r["src_ts"], "source") if r.get("src_ts") else
+                                             (r["changed_ts"], "price_change" if r["changed_ts"] and r["first_ts"] and r["changed_ts"] > r["first_ts"] else "first_seen"))
+    return rows
 def cached_run(pid, mi, query, markets, ttl):
     with conn() as c:
         r = c.execute("SELECT * FROM runs WHERE product_id=? AND model_idx=? AND query=? AND markets=? AND ok=1 AND ts>? ORDER BY ts DESC LIMIT 1",
@@ -45,3 +64,12 @@ def history(pid, mi):
     for ts, v in sorted(by.items()):
         v.sort(); n = len(v); out.append(dict(ts=ts, median=v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2, offers=n))
     return out
+
+def add_verdict(pid, key, url, title, sig, verdict):
+    with _lock, conn() as c:
+        c.execute("DELETE FROM verdicts WHERE product_id=? AND key=? AND (url=? OR sig=?)", (pid, key, url, sig))
+        if verdict in ("confirmed", "rejected"):
+            c.execute("INSERT INTO verdicts(product_id,key,url,title,sig,verdict,ts) VALUES(?,?,?,?,?,?,?)", (pid, key, url, title, sig, verdict, time.time()))
+def verdicts(pid):
+    with conn() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM verdicts WHERE product_id=?", (pid,))]

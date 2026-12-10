@@ -90,7 +90,7 @@ def finish(m, raw, query):
             continue
         offers.append(dict(marketplace=m["name"], key=m["key"], seller=r.get("seller") or m["name"], title=r["title"], url=r["url"],
                            image=r.get("image", ""), price_orig=r["price"], currency=r["currency"], price_usd=round(usd, 4),
-                           price=round(usd * USD_TOMAN / 1e6, 3), match=mt[0], why=mt[1], _s=score))
+                           price=round(usd * USD_TOMAN / 1e6, 3), match=mt[0], why=mt[1], src_ts=r.get("ts"), _s=score))
     if not offers:
         sample = "; ".join(x["title"][:40] for x in raw[:2])
         raise RuntimeError("page parsed (%d products, e.g. %s) but none matched '%s'" % (len(raw), sample, query))

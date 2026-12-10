@@ -46,7 +46,7 @@ def add_product():
 
 def shape(rid, ts, pid, mi, query, offers, failed, cached=False):
     return dict(product_id=pid, model_idx=mi, query=query, run_id=rid, scraped_at=ts, cached=cached,
-                offers=offers, failed_markets=failed, history=db.history(pid, mi))
+                offers=learn(pid, offers), failed_markets=failed, history=db.history(pid, mi))
 
 def resolve(b):
     """Common request parsing -> (pid, mi, query, keys) or an error response."""
@@ -71,7 +71,37 @@ def resolve(b):
         return err(400, "unknown_market", "Unknown market key(s): " + ", ".join(bad))
     return pid, mi, query, keys
 
+def sig(title):
+    return " ".join(sorted(scraper.tokens(title)))
+
+def learn(pid, offers):
+    """Apply the user's past confirm/reject decisions: same url, or same market + near-identical title tokens (Jaccard>=.85)."""
+    vs = db.verdicts(pid)
+    if not vs:
+        return offers
+    for o in offers:
+        ot = scraper.tokens(o["title"])
+        for v in vs:
+            if v["key"] != o["key"]:
+                continue
+            vt = set(v["sig"].split())
+            if v["url"] == o["url"] or (ot and vt and len(ot & vt) / len(ot | vt) >= .85):
+                o["match"] = v["verdict"]
+                o["why"] = "Manually %s by you (learned)" % v["verdict"]
+                break
+    return offers
+
+@app.post("/api/match")
+def set_match():
+    b = request.get_json(silent=True) or {}
+    pid, v = b.get("product_id"), b.get("verdict")
+    if not pid or not b.get("key") or not b.get("title") or v not in ("confirmed", "rejected", "clear"):
+        return err(400, "bad_request", "product_id, key, title and verdict (confirmed|rejected|clear) are required")
+    db.add_verdict(pid, b["key"], b.get("url") or "", b["title"], sig(b["title"]), v)
+    return jsonify(ok=True)
+
 def respond(pid, mi, query, keys, offers, failed):
+    offers = learn(pid, offers)
     rid, ts = db.save_run(pid, mi, query, keys, offers, failed)
     body = shape(rid, ts, pid, mi, query, db.run_offers(rid), failed)
     body["failed_markets"] = failed

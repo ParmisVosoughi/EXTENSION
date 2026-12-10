@@ -2,7 +2,9 @@
 const S={lang:(()=>{try{return localStorage.getItem('pm-lang')||'en'}catch(e){return'en'}})(),pid:null,mi:0,route:"dash",cur:"T",range:30,mk:"All",inc:false,sort:["price",1],col:false,dd:null,q:"",modal:null,d:null,st:"empty"};
 const NAV=[["dash","Dashboard","▦"],["product","Product Intelligence","◈"],["currency","Currency Intelligence","$"],["decision","Pricing Decision","★"],["|","Analytics modules"],["audit","Data Audit","✓"],["shock","Cost Shock","⚡"],["demand","Demand Elasticity","≈"],["pel","Price Elasticity","↘"],["eel","Estimated Elasticity","±"],["interm","Intermittent Demand","▮"],["life","Product Life Cycle","◔"],["floor","Profit Margin Floor","▁"],["conf","Conformal Prediction","▒"],["resv","Reservation Price","◎"],["worst","Worst-case Revenue","▼"],["conf2","Confounding Analysis","⌗"],["anom","Price Anomalies","!"]];
 const $=s=>document.querySelector(s),P=()=>PRODUCTS.find(p=>p.id==S.pid);
-const fp=v=>{const r=S.cur=="R";return(v*(r?10:1)).toFixed(1)+"M "+(r?"Rial":"Toman")};
+const fp=v=>{const r=S.cur=="R";return Math.round(v*1e6*(r?10:1)).toLocaleString("en-US")+" "+(r?"Rial":"Toman")};
+const ago=t=>{if(!t)return"–";const m=Math.max(0,Math.round((Date.now()/1000-t)/60));return m<60?m+" min":m<1440?Math.round(m/60)+" h":Math.round(m/1440)+" d"};
+const isFa=s=>/[\u0600-\u06ff]/.test(s||"");
 const med=a=>{const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length%2?s[m]:(s[m-1]+s[m])/2};
 const SV=(x,h=170,w=600)=>`<svg viewBox="0 0 ${w} ${h}" class="ch">${[1,2,3].map(i=>`<line x1="0" x2="${w}" y1="${i*h/4}" y2="${i*h/4}" stroke="#243040" stroke-dasharray="2 5"/>`).join("")}${x}</svg>`;
 const sc=(a,h,w,lo,hi)=>{lo=lo??Math.min(...a);hi=hi??Math.max(...a);return[i=>i*w/Math.max(a.length-1,1),v=>h-10-(v-lo)/(hi-lo||1)*(h-20)]};

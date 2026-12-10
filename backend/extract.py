@@ -285,6 +285,25 @@ def _json(text):
         i, j = text.find("{"), text.rfind("}")
         return json.loads(text[i:j + 1])
 
+def _ts(v):
+    """epoch s/ms or ISO string -> epoch seconds (None if unknown)."""
+    import datetime
+    try:
+        if isinstance(v, (int, float)) or (isinstance(v, str) and v.replace(".", "", 1).isdigit()):
+            v = float(v); v = v / 1000 if v > 1e11 else v
+            return v if v > 1e9 else None
+        if isinstance(v, str) and v[:2] == "20":
+            return datetime.datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
+    except (ValueError, OverflowError):
+        pass
+    return None
+
+def _first_ts(d, keys=("last_price_change_date", "updated_at", "last_update", "update_time", "date", "created_at")):
+    for k in keys:
+        t = _ts(d.get(k))
+        if t:
+            return t
+
 def from_digikala(text, base):
     out = []
     for p in (_dig(_json(text), "data", "products") or []):
@@ -294,7 +313,7 @@ def from_digikala(text, base):
         if title and price:
             imgs = _dig(p, "images", "main", "url") or [""]
             out.append(dict(title=title, price=float(price), currency="IRR", url=urljoin("https://www.digikala.com", uri),
-                            image=imgs[0], seller="Digikala"))
+                            image=imgs[0], seller=_dig(p, "default_variant", "seller", "title") or "Digikala", ts=_first_ts(p)))
     return out
 
 def from_torob(text, base):
@@ -305,7 +324,7 @@ def from_torob(text, base):
             continue
         url = r.get("web_client_absolute_url") or ("https://torob.com/p/%s/" % r.get("random_key"))
         out.append(dict(title=title, price=float(price), currency="IRT", url=url, image=r.get("image_url") or "",
-                        seller=r.get("shop_text") or "Torob"))
+                        seller=r.get("shop_text") or r.get("shop_name") or "Torob", ts=_first_ts(r)))
     return out
 
 API_HANDLERS = {   # (list of endpoint templates tried in order, parser)
