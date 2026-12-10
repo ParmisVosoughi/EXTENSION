@@ -20,25 +20,30 @@ async function http(path,opt,retry=1){let r;try{r=await fetch(BACKEND+path,Objec
  let j=null;try{j=await r.json()}catch(e){}return{r,j}}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 function pool(n){let a=0;const q=[];const nx=()=>{if(a<n&&q.length){a++;const[f,s,j]=q.shift();f().then(s,j).finally(()=>{a--;nx()})}};return f=>new Promise((s,j)=>{q.push([f,s,j]);nx()})}
-const fetchPool=pool(8),tabPool=pool(4);
+const fetchPool=pool(6),tabPool=pool(4),retryPool=pool(2);
 const CUR="(?:[$€£¥₹₩₽₫฿]|USD|تومان|ریال|руб|円|원|元)";
 const LOADED=new RegExp(CUR+"\\s?\\d|\\d[\\d,.٬٫]{2,}\\s?"+CUR+"|[\\d۰-۹]{1,3}(?:[,٬][\\d۰-۹]{3}){1,}","g");
 function looksLoaded(h){if(!h)return false;const t=h.replace(/<(script|style)[\s\S]*?<\/\1>/gi," ");return(t.match(LOADED)||[]).length>=4||(h.match(/"(?:selling_|final_|sale_)?price"\s*:\s*"?\d/gi)||[]).length>=4}
 function clean(h){return(h||"").replace(/<!--[\s\S]*?-->/g,"").replace(/<(style|svg|noscript)\b[\s\S]*?<\/\1>/gi,"").replace(/<script\b(?![^>]*(?:ld\+json|application\/json|__NEXT_DATA__))[\s\S]*?<\/script>/gi,"").slice(0,3500000)}
-async function fetchHtml(u){const c=new AbortController(),t=setTimeout(()=>c.abort(),20000);try{const r=await fetch(u,{signal:c.signal,credentials:"include",redirect:"follow"});return{status:r.status,html:await r.text(),url:r.url}}finally{clearTimeout(t)}}
-async function tabHtml_old(u,ms=35000){const tab=await chrome.tabs.create({url:u,active:false}),t0=Date.now();let html="";
- try{while(Date.now()-t0<ms){await sleep(1000);const t=await chrome.tabs.get(tab.id);if(t.status!=="complete"&&Date.now()-t0<ms-8000)continue;
-  try{const[r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>{scrollBy(0,innerHeight*2);return document.documentElement.outerHTML}});html=(r&&r.result)||""}catch(e){if(t.status==="complete"&&Date.now()-t0>4000)break;continue}
-  if(looksLoaded(html)&&Date.now()-t0>2500)break}}finally{chrome.tabs.remove(tab.id).catch(()=>{})}return html}
-async function tabHtml(u,ms=40000){const tab=await chrome.tabs.create({url:u,active:false}),t0=Date.now();let html="",prev=0,stable=0;
- try{while(Date.now()-t0<ms){await sleep(1200);const t=await chrome.tabs.get(tab.id);if(t.status!=="complete"&&Date.now()-t0<ms-8000)continue;
-  try{const[r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>{scrollBy(0,Math.max(700,innerHeight));return document.documentElement.outerHTML}});html=(r&&r.result)||""}catch(e){if(t.status==="complete"&&Date.now()-t0>4000)break;continue}
-  const L=html.length;stable=Math.abs(L-prev)<L*.02?stable+1:0;prev=L;
-  if(looksLoaded(html)&&Date.now()-t0>4000&&stable>=2)break}}finally{chrome.tabs.remove(tab.id).catch(()=>{})}return html}
-async function grab(m,urls){urls=urls||m.urls.slice(0,1);const tr=[];let last={key:m.key,status:0,html:"",url:urls[0]};
+async function fetchHtml(u){const c=new AbortController(),t=setTimeout(()=>c.abort(),25000);try{const r=await fetch(u,{signal:c.signal,credentials:"include",redirect:"follow"});return{status:r.status,html:await r.text(),url:r.url}}finally{clearTimeout(t)}}
+const NAVERR={};   // tabId -> Chrome's real network error (ERR_CONNECTION_TIMED_OUT, ERR_PROXY_CONNECTION_FAILED ...)
+try{chrome.webNavigation.onErrorOccurred.addListener(d=>{if(d.frameId===0&&d.error&&d.error!=="net::ERR_ABORTED")NAVERR[d.tabId]=d.error.replace("net::","")})}catch(e){}
+const FATAL=/NAME_NOT_RESOLVED|CONNECTION_REFUSED|PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED|ADDRESS_UNREACHABLE|INTERNET_DISCONNECTED|CERT_|SSL_PROTOCOL/;
+async function tabHtml(u,ms=40000){const tab=await chrome.tabs.create({url:u,active:false}),t0=Date.now();let html="",prev=0,stable=0,note="",st="",rerr="";
+ try{while(Date.now()-t0<ms){await sleep(1200);
+   if(NAVERR[tab.id]){note=NAVERR[tab.id];break}   // Chrome reported a definite network error: stop waiting
+   const t=await chrome.tabs.get(tab.id);st=t.status;
+   if(t.status!=="complete"&&Date.now()-t0<12000)continue;   // slow pages: after 12s read whatever is already rendered
+   try{const[r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>{scrollBy(0,Math.max(700,innerHeight));return document.documentElement.outerHTML}});html=(r&&r.result)||"";rerr=""}
+   catch(e){rerr=String(e.message||e).slice(0,70);if(t.status==="complete"&&Date.now()-t0>4000)break;continue}
+   const L=html.length;stable=Math.abs(L-prev)<L*.02?stable+1:0;prev=L;
+   if(looksLoaded(html)&&Date.now()-t0>4000&&stable>=2)break}
+  if(!html&&!note)note=rerr?"page not readable: "+rerr:"stalled "+Math.round((Date.now()-t0)/1000)+"s, tab status "+(st||"?")+" (site slow/blocked: check VPN/proxy)"}
+ finally{delete NAVERR[tab.id];chrome.tabs.remove(tab.id).catch(()=>{})}return{html,note}}
+async function grab(m,urls,opt){opt=opt||{};urls=urls||m.urls.slice(0,1);const tr=[];let last={key:m.key,status:0,html:"",url:urls[0]};
  for(const u of urls){let got=null;
-  if(!m.render){try{const r=await fetchPool(()=>fetchHtml(u));tr.push("fetch HTTP "+r.status);got=r}catch(e){tr.push("fetch failed: "+e.message)}}
-  if(!got||!looksLoaded(got.html)){try{const h=await tabPool(()=>tabHtml(u));tr.push("tab "+h.length+"B");if(h)got={status:200,html:h,url:u}}catch(e){tr.push("tab failed: "+e.message)}}
+  if(!m.render&&!opt.tabOnly){try{const r=await fetchPool(()=>fetchHtml(u));tr.push("fetch HTTP "+r.status);got=r}catch(e){tr.push(e.name==="AbortError"?"fetch timeout 25s":"fetch failed: "+e.message)}}
+  if(!got||!looksLoaded(got.html)){try{const r=await tabPool(()=>tabHtml(u,opt.ms));tr.push("tab "+r.html.length+"B"+(r.note?" ("+r.note+")":""));if(r.html)got={status:200,html:r.html,url:u}}catch(e){tr.push("tab failed: "+e.message)}}
   if(got){last=Object.assign({key:m.key},got);if(looksLoaded(got.html))break}}
  last.html=clean(last.html);last.trace=tr.join(" > ");return last}
 function build(p,mi,res){const r=rng(p.id+mi),now=Date.now()/1000,
@@ -55,6 +60,10 @@ const API={products:async()=>{const{r,j}=await http("/api/products");if(!r.ok)th
   const pl=await http("/api/plan?q="+encodeURIComponent(q));if(!pl.r.ok){const x=Error("Backend plan failed (HTTP "+pl.r.status+")");x.failed=[];throw x}
   const prod={id:p.id,title:p.title,sku:p.sku,models:p.models,source:p.source||""},base={product:prod,model_idx:mi,query:q},post=o=>http("/api/ingest",{method:"POST",body:JSON.stringify(Object.assign({},base,o))});
   const MS=pl.j.markets,pages=await Promise.all(MS.map(m=>grab(m).catch(e=>({key:m.key,status:0,html:"",trace:"grab failed: "+e.message}))));
+  // second chance (quieter network, 2 tabs at a time, 50s) for markets that returned nothing for a non-fatal reason (timeout / stalled)
+  const redo=pages.filter(p=>!p.html&&!FATAL.test(p.trace)).map(p=>MS.find(m=>m.key===p.key)).filter(m=>m&&!m.api);
+  if(redo.length){const rp=await Promise.all(redo.map(m=>retryPool(()=>grab(m,null,{tabOnly:true,ms:50000})).catch(e=>({key:m.key,status:0,html:"",trace:"grab failed: "+e.message}))));
+   rp.forEach(r=>{const i=pages.findIndex(p=>p.key===r.key);if(i>=0){r.trace=pages[i].trace+" >> retry: "+r.trace;pages[i]=r}})}
   let token=null;
   try{let ev=await post({pages,dry:true});token=ev.j&&ev.j.token;
    for(let rd=1;rd<=2&&ev.r.ok&&token;rd++){   // markets whose page loaded but showed nothing usable get the next (shorter / Persian-brand) search URL

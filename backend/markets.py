@@ -48,3 +48,4 @@ MARKETS = [
  M("plazadigital","Plazadigital","IR","https://plazadigital.ir/search/?q={q}","IRT","fast",fa=True),
 ]
 BY_KEY = {m["key"]: m for m in MARKETS}
+BY_KEY["torob"]["cap"] = 15   # Torob lists many sellers of one product: keep more than PER_MARKET

@@ -334,6 +334,55 @@ def from_digikala(text, base):
                             image=imgs[0], seller=_dig(p, "default_variant", "seller", "title") or "Digikala", ts=_first_ts(p)))
     return out
 
+_COUNT = re.compile(r"^\s*(?:در|از|in|from)?\s*\d+\s*(?:\+)?\s*(?:فروشگاه|فروشنده|shops?|stores?|sellers?)", re.I)
+SELLER_KEYS = ("shop_name", "shopName", "shop_title", "seller_name", "sellerName", "seller_title", "store_name", "storeName", "merchant_name", "merchant",
+               "shop", "seller", "store")
+OFFER_URL_KEYS = ("page_url", "product_url", "shop_url", "buy_url", "web_client_absolute_url", "url", "link", "more_info_url")
+
+def _name_of(v):
+    if isinstance(v, dict):
+        v = v.get("name") or v.get("title") or v.get("shop_name") or v.get("shop_text")
+    if isinstance(v, str):
+        v = re.sub(r"\s+", " ", v).strip()
+        if 1 < len(v) <= 80 and not v.startswith("http") and not _COUNT.match(v.translate(_DIG)):
+            return v
+    return ""
+
+def seller_name(d):
+    """Shop name of one Torob-style record. 'shop_text' is only used when it is a real name, not '12 shops'."""
+    for k in SELLER_KEYS:
+        n = _name_of(d.get(k))
+        if n:
+            return n
+    return _name_of(d.get("shop_text"))
+
+def from_json_sellers(data, base, cur, title=""):
+    """Walk any JSON (Torob details/sellers API, __NEXT_DATA__ ...) and return one item per {seller name + price} record."""
+    out, seen = [], set()
+    for o in _walk(data):
+        name = seller_name(o)
+        if not name:
+            continue
+        price = None
+        for k in ("price", "selling_price", "final_price", "min_price", "priceToman", "price_toman"):
+            price = _num(o.get(k))
+            if price:
+                break
+        if not price:
+            continue
+        key = (name, price)
+        if key in seen:
+            continue
+        seen.add(key)
+        u = ""
+        for k in OFFER_URL_KEYS:
+            if isinstance(o.get(k), str) and o[k]:
+                u = o[k]
+                break
+        out.append(dict(title=(o.get("name1") or o.get("name2") or o.get("title") or title or "").strip(), price=price, currency=cur,
+                        url=urljoin(base, u) if u else base, image=o.get("image_url") or "", seller=name, ts=_first_ts(o)))
+    return out
+
 def from_torob(text, base):
     out = []
     for r in (_json(text).get("results") or []):
@@ -344,7 +393,7 @@ def from_torob(text, base):
         if url.startswith("/"):
             url = "https://torob.com" + url
         out.append(dict(title=title, price=float(price), currency="IRT", url=url, image=r.get("image_url") or "",
-                        seller=r.get("shop_text") or r.get("shop_name") or "Torob", ts=_first_ts(r)))
+                        seller=seller_name(r), prk=r.get("random_key") or "", shops=r.get("shop_text") or "", ts=_first_ts(r)))
     return out
 
 API_HANDLERS = {   # (list of endpoint templates tried in order, parser)

@@ -5,7 +5,7 @@ from urllib.parse import quote, quote_plus
 import fetcher as F
 import fx
 from bs4 import BeautifulSoup
-from extract import API_HANDLERS, extract_html, from_jsonld
+from extract import API_HANDLERS, extract_html, from_jsonld, from_json_sellers, _json_blobs
 from markets import MARKETS, BY_KEY
 
 PER_MARKET = int(os.environ.get("PM_PER_MARKET", 5))
@@ -91,16 +91,21 @@ def finish(m, raw, query, snap):
             usd, toman = fx.convert(r["price"], r["currency"], snap)
         except ValueError:
             continue
-        offers.append(dict(marketplace=m["name"], key=m["key"], region=m["region"], seller=r.get("seller") or m["name"], title=r["title"],
+        offers.append(dict(marketplace=m["name"], key=m["key"], region=m["region"], seller=r.get("seller") or (m["name"] + " (seller n/a)" if m["key"] == "torob" else m["name"]), title=r["title"],
                            url=r["url"], image=r.get("image", ""), price_orig=r["price"], currency=r["currency"], price_usd=round(usd, 4),
-                           price=round(toman / 1e6, 4), match=mt[0], why=mt[1], src_ts=r.get("ts"), _s=score))
+                           price=round(toman / 1e6, 4), match=mt[0], why=mt[1] + (" | " + r["note"] if r.get("note") else ""), src_ts=r.get("ts"), _s=score))
     if not offers:
         sample = "; ".join(x["title"][:40] for x in raw[:2])
         raise NotFound("page parsed (%d products, e.g. %s) but none matched '%s'" % (len(raw), sample, query))
-    offers.sort(key=lambda o: -o["_s"])
+    offers.sort(key=lambda o: (-o["_s"], o["price_usd"]))
+    seen, uniq = set(), []
     for o in offers:
+        k = (o["seller"], round(o["price_usd"], 2))
+        if k not in seen:
+            seen.add(k); uniq.append(o)
+    for o in uniq:
         o.pop("_s")
-    return offers[:PER_MARKET]
+    return uniq[:m.get("cap", PER_MARKET)]
 
 def fix_units(offers, snap):
     """Iranian shops show Toman, some APIs Rial. If one Iranian market is ~10x off the others, correct it."""
@@ -136,21 +141,70 @@ def page_reason(m, status, html, have_products=False):
     kind = "blocked by anti-bot/filter" if blocked else "no product/price found"
     return "%s (HTTP %s, title '%s', %d bytes, saved backend/debug/%s.html)" % (kind, status, title, len(html), m["key"])
 
+DEBUG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "debug")
+TOROB_EP = ["https://api.torob.com/v4/base-product/details/?source=next&prk={prk}",
+            "https://api.torob.com/v4/base-product/sellers/?source=next&prk={prk}&sort=price&page=0&size=60"]
+
+def _dump(name, text):
+    """Raw responses are kept in backend/debug/ so a wrong/missing seller name can be diagnosed from the real data."""
+    try:
+        os.makedirs(DEBUG_DIR, exist_ok=True)
+        open(os.path.join(DEBUG_DIR, name), "w", encoding="utf-8").write(text[:600000])
+    except OSError:
+        pass
+
+def _align_units(items, ref):
+    """Seller prices must be Toman like the search hit; if they are ~10x the hit price they are Rial."""
+    ps = sorted(i["price"] for i in items)
+    if not ps or not ref:
+        return
+    ratio = ps[len(ps) // 2] / ref
+    f = .1 if 7 <= ratio <= 13 else None
+    for i in items:
+        i["price"] = i["price"] * f if f else i["price"]
+        i["currency"] = "IRT"
+
 def torob_sellers(raw, query):
-    """Search hits are 'base products'; the product page lists every seller (name + price) in JSON-LD."""
+    """Search hits are Torob 'base products' (shop_text is only '12 shops'). Real seller names + prices come from, in order:
+    the details/sellers API (by random_key) -> JSON-LD on the product page -> JSON embedded in the page (__NEXT_DATA__)."""
     out = []
-    for r in sorted(raw, key=lambda r: -match(query, r["title"], True)[0])[:3]:
-        items = []
-        try:
-            st, html = F.fetch(r["url"], "fast", TIMEOUT, False, direct=True)
-            items = from_jsonld(BeautifulSoup(html, "lxml"), r["url"], "IRR")
-        except Exception:
-            pass
-        for it in items:
-            it["title"] = it.get("title") or r["title"]
-            if not it.get("seller"):
-                it["seller"] = "Torob"
-        out += items or [r]
+    hits = sorted(raw, key=lambda r: -match(query, r["title"], True)[0])[:3]
+    for n, r in enumerate(hits):
+        items, notes = [], []
+        prk = r.get("prk") or (re.search(r"/p/([0-9a-f-]{8,})", r["url"]) or [None, ""])[1]
+        for i, ep in enumerate(TOROB_EP if prk else []):
+            try:
+                st, txt = F.fetch(ep.format(prk=prk), "fast", TIMEOUT, True, direct=True)
+                _dump("torob_%d_api%d.json" % (n, i), txt)
+                items = from_json_sellers(json.loads(txt), r["url"], "IRT", r["title"])
+                if items:
+                    break
+                notes.append("api%d: HTTP %s, no seller records" % (i, st))
+            except Exception as e:
+                notes.append("api%d: %s" % (i, str(e)[:80]))
+        if not items:
+            try:
+                st, html = F.fetch(r["url"], "fast", TIMEOUT, False, direct=True)
+                _dump("torob_%d_page.html" % n, html)
+                soup = BeautifulSoup(html, "lxml")
+                items = from_jsonld(soup, r["url"], "IRR")
+                if not any(i.get("seller") for i in items):
+                    items = []
+                    for blob in _json_blobs(soup):
+                        items += from_json_sellers(blob, r["url"], "IRT", r["title"])
+                if not items:
+                    notes.append("page: HTTP %s, %dB, no seller records" % (st, len(html)))
+            except Exception as e:
+                notes.append("page: %s" % str(e)[:80])
+        items = [i for i in items if i.get("seller")]
+        if items:
+            _align_units(items, r["price"])
+            for it in items:
+                it["title"] = r["title"]
+            out += items
+        else:   # keep the hit itself, but say plainly that its seller list could not be read
+            r = dict(r, seller=r.get("seller") or "", note="seller list not read (%s); %s" % (" | ".join(notes) or "no source", r.get("shops") or ""))
+            out.append(r)
     return out
 
 _API_MEMO = {}
@@ -224,7 +278,7 @@ def scrape_market(m, query, snap):
 def classify(msg):
     """unreachable = filtered/not loadable (turn on proxy); blocked = anti-bot/geo block; parse = layout unknown."""
     m = (msg or "").lower()
-    if "could not load" in m or "no page received" in m or F.is_network_error(msg) or "fetch failed" in m:
+    if "could not load" in m or "no page received" in m or F.is_network_error(msg) or "fetch failed" in m or "err_" in m or "stalled" in m or "fetch timeout" in m:
         return "unreachable"
     if "blocked by" in m or "403" in m or "access denied" in m or "request rejected" in m:
         return "blocked"

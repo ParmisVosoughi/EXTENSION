@@ -15,6 +15,9 @@ DK = json.dumps({"data": {"products": [{"id": 5, "title_fa": "گوشی سامس�
      "default_variant": {"price": {"selling_price": 750000000}}, "images": {"main": {"url": ["http://i/1.jpg"]}}}]}})
 TB = json.dumps({"results": [{"name1": "Samsung Galaxy S25 Ultra 256GB", "price": 74000000, "shop_text": "ShopX", "random_key": "abc"}]})
 
+TBD = json.dumps({"products_info": {"result": [
+    {"shop_name": "دیجی‌شاپ", "price": 74000000, "page_url": "https://api.torob.com/r/1", "shop_text": "تهران"},
+    {"shop_name": "موبایل‌سنتر", "price": 75000000, "page_url": "https://api.torob.com/r/2"}]}})
 TORPAGE = '<script type="application/ld+json">%s</script>' % json.dumps({"@type": "Product", "name": "گوشی سامسونگ Galaxy S25 Ultra 256GB", "offers": {
     "@type": "AggregateOffer", "offers": [{"@type": "Offer", "price": 740000000, "priceCurrency": "IRR", "url": "https://api.torob.com/r/1", "seller": {"name": "دیجی‌شاپ"}},
                                          {"@type": "Offer", "price": 750000000, "priceCurrency": "IRR", "url": "https://api.torob.com/r/2", "seller": {"name": "موبایل‌سنتر"}}]}})
@@ -44,6 +47,20 @@ class T(unittest.TestCase):
         self.assertEqual((r[0]["price"], r[0]["currency"]), (700000000.0, "IRT"))
         self.assertEqual(scraper.match("Samsung Galaxy S25 Ultra 256GB Titanium Black", "Samsung Galaxy S25 Ultra 5G (Titanium Silverblue, 256 GB)")[1][0], "confirmed")
         self.assertEqual(extract.from_torob("<html><body>" + TB + "</body></html>", "")[0]["price"], 74000000.0)
+    def test_torob_seller_names(self):
+        self.assertEqual(extract.seller_name({"shop_text": "در ۱۲ فروشگاه"}), "")
+        self.assertEqual(extract.seller_name({"shop_text": "از 5 فروشگاه"}), "")
+        self.assertEqual(extract.seller_name({"shop_text": "دیجی‌کالا"}), "دیجی‌کالا")
+        self.assertEqual(extract.seller_name({"shop_name": "X shop", "shop_text": "در ۳ فروشگاه"}), "X shop")
+        r = extract.from_json_sellers(json.loads(TBD), "https://torob.com/p/abc/", "IRT", "t")
+        self.assertEqual([(i["seller"], i["price"]) for i in r], [("دیجی‌شاپ", 74000000.0), ("موبایل‌سنتر", 75000000.0)])
+    def test_torob_rial_aligned_and_fallback(self):
+        it = [dict(price=740000000.0, currency="IRR"), dict(price=750000000.0, currency="IRR")]
+        scraper._align_units(it, 74000000.0)
+        self.assertEqual((it[0]["price"], it[0]["currency"]), (74000000.0, "IRT"))
+        fetcher.fetch = lambda *a, **k: (500, "oops"); scraper.F.fetch = fetcher.fetch
+        out = scraper.torob_sellers([dict(title="Samsung Galaxy S25 Ultra 256GB", price=74e6, currency="IRT", url="https://torob.com/p/abcdef12/x/", prk="abcdef12", shops="در ۱۲ فروشگاه", seller="")], Q)
+        self.assertEqual(out[0]["seller"], ""); self.assertIn("seller list not read", out[0]["note"])
     def test_match(self):
         self.assertEqual(scraper.match(Q, "Samsung Galaxy S25 Ultra 256GB Black")[1][0], "confirmed")
         self.assertIsNone(scraper.match(Q, "Samsung Galaxy S24 Ultra 512GB")[1])
@@ -56,6 +73,8 @@ def fake_factory(fail):
         if "er-api" in host: return 200, json.dumps({"rates": {"USD": 1, "EUR": .9}})
         if host == "torob.com" and "/p/" in url: return 200, TORPAGE
         if "api.digikala.com" in url: return 200, DK
+        if "api.torob.com" in url and "base-product/details" in url: return 200, TBD
+        if "api.torob.com" in url and "base-product/sellers" in url: return 404, "{}"
         if "api.torob.com" in url: return 200, TB
         for k, why in fail.items():
             if BY_KEY[k]["search"].split("/")[2] == host:
