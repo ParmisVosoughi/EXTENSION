@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PriceMind - Pricing Intelligence",
-  "version": "8.0.0",
+  "version": "9.0.0",
   "description": "Market price intelligence: double-click a product title to analyse it. Starts its local backend automatically.",
   "minimum_chrome_version": "116",
   "action": {

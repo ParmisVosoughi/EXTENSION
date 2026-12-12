@@ -41,6 +41,12 @@ def add_product():
         return err(400, "bad_request", "title is required")
     p["title"] = title[:200]
     p["id"] = p.get("id") or "p" + hashlib.sha1(title.lower().encode()).hexdigest()[:10]
+    for k in ("cost", "price", "min_margin", "max_change"):
+        v = db._f(p.get(k))
+        if v is not None and v < 0:
+            return err(400, "bad_request", k + " cannot be negative")
+        if k == "min_margin" and v is not None and v > 90 or k == "max_change" and v is not None and not 0 < v <= 100:
+            return err(400, "bad_request", k + " is out of range")
     p["models"] = [str(x).strip() for x in (p.get("models") or []) if str(x).strip()] or ["Default"]
     db.upsert_product8(p)
     return jsonify(id=p["id"])
@@ -252,7 +258,11 @@ def price_label():
     b = request.get_json(silent=True) or {}
     if b.get("label") not in ("normal", "abnormal", "clear") or not b.get("product_id") or not b.get("key"):
         return err(400, "bad_request", "product_id, key and label (normal|abnormal|clear) are required")
-    db.add_label(b["product_id"], int(b.get("model_idx") or 0), b["key"], b.get("url") or "", float(b.get("price") or 0), b["label"], b.get("flagged"))
+    try:
+        pr = float(b.get("price") or 0)
+    except (TypeError, ValueError):
+        return err(400, "bad_request", "price must be a number")
+    db.add_label(b["product_id"], int(b.get("model_idx") or 0), b["key"], b.get("url") or "", pr, b["label"], b.get("flagged"))
     if b["label"] == "clear":
         with db.conn() as c: c.execute("DELETE FROM labels WHERE product_id=? AND key=? AND label='clear'", (b["product_id"], b["key"]))
     return jsonify(ok=True)
@@ -269,6 +279,8 @@ def set_fresh():
         h = float(b["hours"]) if b.get("hours") not in (None, "") else None
     except ValueError:
         return err(400, "bad_request", "hours must be a number")
+    if h is not None and h <= 0:
+        return err(400, "bad_request", "hours must be > 0")
     if b.get("key"):
         (cfg["markets"].pop(b["key"], None) if h is None else cfg["markets"].__setitem__(b["key"], h))
     elif h:

@@ -13,8 +13,23 @@ def anom_k():
     k = 3.5 + .25 * sum(1 for l in ls if l["label"] == "normal" and l["flagged"]) - .25 * sum(1 for l in ls if l["label"] == "abnormal" and not l["flagged"])
     return min(6.0, max(2.5, k))
 
+def _flag(o, grp, k):
+    """Robust modified z-score on log price against its reference group (+ hard ratio rules)."""
+    ps = [x["price"] for x in grp if x["price"] > 0]
+    if len(ps) < 3 or o["price"] <= 0: return ""
+    med = st.median(ps); r = o["price"] / med; why = ""
+    if len(ps) >= 5:
+        lp = [math.log(p) for p in ps]; c = st.median(lp)
+        mad = max(st.median([abs(x - c) for x in lp]) * 1.4826, .04)
+        z = (math.log(o["price"]) - c) / mad
+        if abs(z) > k: why = "robust z=%.1f (limit %.1f), %+.0f%% vs median" % (z, k, (r - 1) * 100)
+    if not why and (r > 2.2 or r < .45 or (len(ps) < 5 and (r > 1.6 or r < .6))): why = "%+.0f%% vs market median" % ((r - 1) * 100)
+    if why and (8 <= r <= 12.5 or .08 <= r <= .125): why += " (looks like a Rial/Toman unit error)"
+    return why
+
 def detect(offers, labels, k=None):
-    """Annotates offers: anomaly(bool), anomaly_reason. Robust modified z-score on log price + hard ratio rules; user labels win."""
+    """Annotates offers: anomaly, anomaly_reason. Iranian and foreign prices legitimately differ, so each offer is judged against
+    its own region group (when it has >=4 members) and only against hard ratio limits across the whole market. User labels always win."""
     k = k or anom_k()
     def lab(o):
         for l in labels:
@@ -22,25 +37,19 @@ def detect(offers, labels, k=None):
                 return l["label"]
     base = [o for o in offers if o.get("match") != "rejected" and lab(o) != "abnormal"]
     pool = [o for o in base if o.get("match") != "unverified"] or base
-    ps = [o["price"] for o in pool if o["price"] > 0]
-    med = st.median(ps) if ps else 0
-    lp = [math.log(p) for p in ps]
-    mad = max(st.median([abs(x - st.median(lp)) for x in lp]) * 1.4826, .04) if len(lp) >= 5 else None
     for o in offers:
         o["anomaly"], o["anomaly_reason"], l = False, "", lab(o)
         if l == "abnormal":
             o["anomaly"], o["anomaly_reason"] = True, "marked abnormal by you"; continue
-        if l == "normal" or not med or len(ps) < 3 or o["price"] <= 0:
-            continue
-        r = o["price"] / med
-        if mad is not None:
-            z = (math.log(o["price"]) - st.median(lp)) / mad
-            if abs(z) > k:
-                o["anomaly"], o["anomaly_reason"] = True, "robust z=%.1f (limit %.1f), %+.0f%% vs median" % (z, k, (r - 1) * 100)
-        if not o["anomaly"] and (r > 2.2 or r < .45 or (len(ps) < 5 and (r > 1.6 or r < .6))):
-            o["anomaly"], o["anomaly_reason"] = True, "%+.0f%% vs market median" % ((r - 1) * 100)
-        if o["anomaly"] and (8 <= r <= 12.5 or .08 <= r <= .125):
-            o["anomaly_reason"] += " (looks like a Rial/Toman unit error)"
+        if l == "normal" or o.get("match") == "rejected": continue
+        grp = [x for x in pool if x.get("region") == o.get("region") and x is not o]
+        grp = grp + [o] if len(grp) >= 3 else pool
+        why = _flag(o, grp, k)
+        if not why and grp is not pool:
+            allp = [x["price"] for x in pool]
+            r = o["price"] / st.median(allp) if allp and o["price"] > 0 else 1
+            if len(allp) >= 5 and (r > 3 or r < .3): why = "%+.0f%% vs whole market median" % ((r - 1) * 100)
+        if why: o["anomaly"], o["anomaly_reason"] = True, why
     return offers
 
 # ---------------- statistics ----------------
@@ -104,6 +113,19 @@ def volatility(hist, clean):
     return dict(pct=None if x is None else round(x, 2), label=lab, run_vol=vol, dispersion=disp, runs=len(meds),
                 basis="std-dev of run-to-run log changes of the market median" if vol is not None else "robust price dispersion (MAD/median) – needs ≥4 runs for time volatility")
 
+def clean_history(pid, mi, cur_keys):
+    """Median per past run, using only runs that covered >=60% of today's markets (so a failed market does not fake volatility)."""
+    with db.conn() as c:
+        rows = c.execute("SELECT r.id, r.ts, o.key, o.price, o.match FROM runs r JOIN offers o ON o.run_id=r.id WHERE r.product_id=? AND r.model_idx=? AND o.key!='manual' AND o.match NOT IN ('rejected','unverified') ORDER BY r.ts", (pid, mi)).fetchall()
+    runs = {}
+    for r in rows: runs.setdefault((r["id"], r["ts"]), []).append(r)
+    cur_keys = {k for k in cur_keys if k != "manual"}
+    out = []
+    for (rid, ts), v in sorted(runs.items(), key=lambda x: x[0][1]):
+        if cur_keys and len({x["key"] for x in v} & cur_keys) < max(1, .6 * len(cur_keys)): continue
+        out.append(dict(ts=ts, median=st.median([x["price"] for x in v])))
+    return out
+
 def margin(clean, cost):
     if not cost or not clean: return None
     m = sorted(o["price"] - cost for o in clean)
@@ -153,7 +175,6 @@ def decide(prod, clean, offers, an, fr, vol, now):
                dict(id="tmean", value=s["tmean"], base=.6, gate=g["sample"]),
                dict(id="p25_competitive", value=ps[int(.25 * (n - 1))], base=.5, gate=g["sample"])]
         if len(ir) >= 3: est.append(dict(id="iran_median", value=st.median(ir), base=.9, gate=g["sample"]))
-        if cost and an.get("margin"): est.append(dict(id="cost_plus", value=cost * (1 + an["margin"]["pct"] / 100), base=.5, gate=.8))
     mods = []
     x = vol["pct"]
     strat = "neutral"
@@ -178,8 +199,9 @@ def decide(prod, clean, offers, an, fr, vol, now):
     hold = None
     if price is not None:
         if lo and hi and lo > hi: hold = "cost + minimum margin (%s) is above every clean market price (max %s)" % (fm(lo), fm(hi))
-        if lo and price < lo: price = lo; steps.append(dict(stage="constraint", note="raised to minimum allowed price (cost+%.1f%%)" % mm, value=price))
-        if hi and price > hi: price = hi; steps.append(dict(stage="constraint", note="capped at highest clean market price", value=price))
+        if not hold:
+            if lo and price < lo: price = lo; steps.append(dict(stage="constraint", note="raised to minimum allowed price (cost+%.1f%%)" % mm, value=price))
+            if hi and price > hi: price = hi; steps.append(dict(stage="constraint", note="capped at highest clean market price", value=price))
         cur, mc = prod.get("price"), prod.get("max_change") or 10.0
         if cur:
             capd = min(max(price, cur * (1 - mc / 100)), cur * (1 + mc / 100))
@@ -187,6 +209,9 @@ def decide(prod, clean, offers, an, fr, vol, now):
         r = round(price, 2)
         if r != price: steps.append(dict(stage="guardrail", note="rounded to 10,000 Toman", value=r))
         price = r
+        if lo and price < lo - 1e-9 and not hold:   # the minimum-margin floor is a hard rule: guardrails may never undercut it
+            price = math.ceil(lo * 100) / 100; steps.append(dict(stage="guardrail", note="change cap would break the minimum margin – floor wins", value=price))
+        if hold: price = None
     needs = []
     if n < 5: needs.append("add data: only %d clean offers (need ≥5) – add manual offers or re-run" % n)
     if markets < 2: needs.append("only %d market(s) – need ≥2" % markets)
@@ -227,7 +252,7 @@ def analyze(pid, mi, offers, now=None):
                 reports.append(dict(side=side, offer=_ref(o), reason=o["anomaly_reason"], replacement=_ref(rep), pending=not any(l["key"] == o["key"] and l["url"] == o["url"] for l in labels)))
         an["reports"] = reports
     an["reports"] = an.get("reports", [])
-    hist = db.history(pid, mi)
+    hist = clean_history(pid, mi, {o["key"] for o in offers})
     an["volatility"] = volatility(hist, clean)
     an["freshness"] = freshness(offers, now)
     an["anomalies"] = [dict(_ref(o), reason=o["anomaly_reason"]) for o in offers if o.get("anomaly")]
@@ -245,6 +270,7 @@ def events_for(pid, mi, prev, cur, an, title):
             if o["key"] not in d or o["price"] < d[o["key"]]["price"]: d[o["key"]] = o
         return d
     if prev:
+        detect(prev, db.labels(pid))
         a, b = lo(prev), lo(cur)
         for k, o in b.items():
             if k in a and a[k]["price"] > 0:

@@ -95,6 +95,36 @@ class V8(unittest.TestCase):
         self.assertEqual(c.post("/api/decision", json=dict(product_id=pid, action="approve", price=120)).status_code, 200)
         self.assertEqual(c.delete("/api/products/" + pid).status_code, 200)
 
+class V9(unittest.TestCase):
+    def test_region_aware_detector(self):
+        ir = [_o("t%d" % i, 100 + i) for i in range(6)]
+        fo = [_o("amz", 70, region="US"), _o("ebay", 72, region="US"), _o("bb", 71, region="US"), _o("tmu", 69, region="US")]
+        offs = ir + fo + [_o("bad", 400)]
+        analytics.detect(offs, [])
+        self.assertEqual([o["key"] for o in offs if o["anomaly"]], ["bad"])   # cheaper foreign prices are legitimate
+    def test_floor_is_hard_and_hold_has_no_price(self):
+        c = appmod.app.test_client()
+        pid = c.post("/api/products", json=dict(title="Floor Phone", models=["1"], cost=90, min_margin=10, price=150, max_change=5)).get_json()["id"]
+        d = analytics.analyze(pid, 0, [_o(k, 100 + i) for i, k in enumerate("abcdef")])["decision"]
+        self.assertGreaterEqual(d["price"], 99 - 1e-6)   # 90*1.10 floor; 5% cap from 150 (=142.5) must not break it... market max caps below
+        self.assertTrue(d["price"] is not None)
+        pid2 = c.post("/api/products", json=dict(title="Hold Phone", models=["1"], cost=500)).get_json()["id"]
+        self.assertIsNone(analytics.analyze(pid2, 0, [_o(k, 100 + i) for i, k in enumerate("abcdef")])["decision"]["price"])
+    def test_fuzz_never_crashes(self):
+        import random
+        random.seed(3)
+        for n in (0, 1, 2, 3, 5, 9, 30):
+            for _ in range(20):
+                offs = [_o("k%d" % random.randint(0, 4), random.choice([0.0, 1e-3, 50, 100, 101, 1e6]) * random.random() + .01,
+                           random.choice(["confirmed", "probable", "unverified", "rejected"]), random.choice(["IR", "US"])) for _ in range(n)]
+                an = analytics.analyze("fz", 0, offs)
+                self.assertIn(an["decision"]["veto"], ("ACT", "WAIT", "HOLD"))
+    def test_input_validation(self):
+        c = appmod.app.test_client()
+        self.assertEqual(c.post("/api/freshness", json=dict(hours=-3)).status_code, 400)
+        self.assertEqual(c.post("/api/price_label", json=dict(product_id="x", key="a", label="normal", price="abc")).status_code, 400)
+        self.assertEqual(c.post("/api/products", json=dict(title="Neg", cost=-5)).status_code, 400)
+
 def fake_factory(fail):
     def fake(url, mode="fast", timeout=25, raw=False, direct=False):
         host = url.split("/")[2]
