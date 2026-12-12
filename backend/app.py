@@ -1,7 +1,7 @@
 """PriceMind backend. Run: python app.py  (http://127.0.0.1:8787)"""
 import hashlib, os, threading, uuid
 from flask import Flask, jsonify, request
-import db, fx, scraper
+import db, fx, scraper, analytics
 from markets import MARKETS, BY_KEY
 
 app = Flask(__name__)
@@ -31,7 +31,7 @@ def markets():
 
 @app.get("/api/products")
 def products():
-    return jsonify(db.products())
+    return jsonify(db.products8())
 
 @app.post("/api/products")
 def add_product():
@@ -41,12 +41,18 @@ def add_product():
         return err(400, "bad_request", "title is required")
     p["title"] = title[:200]
     p["id"] = p.get("id") or "p" + hashlib.sha1(title.lower().encode()).hexdigest()[:10]
-    db.upsert_product(p)
+    p["models"] = [str(x).strip() for x in (p.get("models") or []) if str(x).strip()] or ["Default"]
+    db.upsert_product8(p)
     return jsonify(id=p["id"])
+
+@app.delete("/api/products/<pid>")
+def del_product(pid):
+    db.delete_product(pid)
+    return jsonify(ok=True)
 
 def shape(rid, ts, pid, mi, query, offers, failed, cached=False):
     for o in offers:
-        o["region"] = BY_KEY[o["key"]]["region"]
+        o["region"] = (BY_KEY.get(o["key"]) or {"region": "MAN"})["region"]
     return dict(product_id=pid, model_idx=mi, query=query, run_id=rid, scraped_at=ts, cached=cached,
                 offers=learn(pid, offers), failed_markets=failed, history=db.history(pid, mi))
 
@@ -102,11 +108,27 @@ def set_match():
     db.add_verdict(pid, b["key"], b.get("url") or "", b["title"], sig(b["title"]), v)
     return jsonify(ok=True)
 
+def manual_offers(pid, mi, snap):
+    out = []
+    for m in db.manual(pid, mi):
+        usd, toman = fx.convert(m["price"], "IRT", snap)
+        out.append(dict(marketplace=m["marketplace"] or "Manual", key="manual", region="MAN", seller=m["seller"] or "manual entry", title="(manual) " + (m["seller"] or ""),
+                        url=m["url"] or "manual:%s" % m["id"], image="", price_orig=m["price"], currency="IRT", price_usd=round(usd, 4), price=round(toman / 1e6, 4),
+                        match="confirmed", why="Entered manually by you", src_ts=m["ts"]))
+    return out
+
 def respond(pid, mi, query, keys, offers, failed, notfound, snap):
-    offers = learn(pid, offers)
+    offers = learn(pid, offers) + manual_offers(pid, mi, snap)
+    prev = db.last_two_runs(pid, mi)
     rid, ts = db.save_run(pid, mi, query, keys, offers, failed)
     body = shape(rid, ts, pid, mi, query, db.run_offers(rid), failed)
     body.update(failed_markets=failed, not_found=notfound, fx=fx.public(snap))
+    try:
+        body["analysis"] = analytics.analyze(pid, mi, body["offers"])
+        title = (next((p["title"] for p in db.products() if p["id"] == pid), "") or "")[:40]
+        analytics.events_for(pid, mi, db.run_offers(prev[0]) if prev else [], body["offers"], body["analysis"], title)
+    except Exception as e:   # analytics must never break the scrape result
+        body["analysis_error"] = str(e)
     if failed and not body["offers"] and not notfound:   # total failure only; partial results are a normal 200
         names = ", ".join(f["market"] for f in failed)
         return err(502, "extraction_failed", "Could not extract product data from: " + names,
@@ -206,3 +228,86 @@ db.init()
 threading.Thread(target=lambda: fx.snapshot(), daemon=True).start()   # warm the exchange-rate cache
 if __name__ == "__main__":
     app.run("127.0.0.1", int(os.environ.get("PM_PORT", 8787)), threaded=True)
+
+def _latest(pid, mi):
+    with db.conn() as c:
+        r = c.execute("SELECT id FROM runs WHERE product_id=? AND model_idx=? ORDER BY ts DESC LIMIT 1", (pid, mi)).fetchone()
+    return r["id"] if r else None
+
+@app.get("/api/analysis")
+def analysis():
+    pid, mi = request.args.get("product_id"), int(request.args.get("model_idx", 0))
+    rid = _latest(pid, mi)
+    if not rid:
+        return err(404, "not_found", "No run yet")
+    offs = learn(pid, [o for o in db.run_offers(rid) if o["key"] != "manual"]) + manual_offers(pid, mi, fx.snapshot())
+    for o in offs:
+        o.setdefault("updated_ts", o.get("src_ts"))
+        o.setdefault("updated_kind", "first_seen")
+        o["region"] = (BY_KEY.get(o["key"]) or {"region": "MAN"})["region"]
+    return jsonify(analysis=analytics.analyze(pid, mi, offs), offers=offs)
+
+@app.post("/api/price_label")
+def price_label():
+    b = request.get_json(silent=True) or {}
+    if b.get("label") not in ("normal", "abnormal", "clear") or not b.get("product_id") or not b.get("key"):
+        return err(400, "bad_request", "product_id, key and label (normal|abnormal|clear) are required")
+    db.add_label(b["product_id"], int(b.get("model_idx") or 0), b["key"], b.get("url") or "", float(b.get("price") or 0), b["label"], b.get("flagged"))
+    if b["label"] == "clear":
+        with db.conn() as c: c.execute("DELETE FROM labels WHERE product_id=? AND key=? AND label='clear'", (b["product_id"], b["key"]))
+    return jsonify(ok=True)
+
+@app.get("/api/freshness")
+def get_fresh():
+    return jsonify(db.get_setting("freshness") or {"default_h": 24, "markets": {}})
+
+@app.post("/api/freshness")
+def set_fresh():
+    b = request.get_json(silent=True) or {}
+    cfg = db.get_setting("freshness") or {"default_h": 24, "markets": {}}
+    try:
+        h = float(b["hours"]) if b.get("hours") not in (None, "") else None
+    except ValueError:
+        return err(400, "bad_request", "hours must be a number")
+    if b.get("key"):
+        (cfg["markets"].pop(b["key"], None) if h is None else cfg["markets"].__setitem__(b["key"], h))
+    elif h:
+        cfg["default_h"] = h
+    db.set_setting("freshness", cfg)
+    return jsonify(ok=True, **cfg)
+
+@app.get("/api/events")
+def get_events():
+    return jsonify(db.events(request.args.get("product_id"), int(request.args.get("limit", 40))))
+
+@app.post("/api/events/seen")
+def events_seen():
+    db.mark_seen()
+    return jsonify(ok=True)
+
+@app.post("/api/decision")
+def decision():
+    b = request.get_json(silent=True) or {}
+    if b.get("action") not in ("approve", "reject", "override") or not b.get("product_id"):
+        return err(400, "bad_request", "product_id and action (approve|reject|override) are required")
+    db.add_decision(b["product_id"], int(b.get("model_idx") or 0), b.get("suggested"), b.get("price"), b["action"], b.get("note"))
+    if b["action"] in ("approve", "override") and b.get("price"):   # an approved price becomes the new "current price" for the change-cap guardrail
+        p = next((x for x in db.products8() if x["id"] == b["product_id"]), None)
+        if p: p["price"] = b["price"]; db.upsert_product8(p)
+    return jsonify(ok=True)
+
+@app.post("/api/manual_offer")
+def manual_add():
+    b = request.get_json(silent=True) or {}
+    try:
+        price = float(b["price"]) / 1e6
+    except (KeyError, TypeError, ValueError):
+        return err(400, "bad_request", "price (Toman) is required")
+    if price <= 0 or not b.get("product_id"):
+        return err(400, "bad_request", "product_id and a positive price are required")
+    return jsonify(id=db.add_manual(b["product_id"], int(b.get("model_idx") or 0), b.get("marketplace") or "Manual", b.get("seller") or "", price, b.get("url") or ""))
+
+@app.delete("/api/manual_offer/<int:mid>")
+def manual_del(mid):
+    db.del_manual(mid)
+    return jsonify(ok=True)

@@ -66,6 +66,35 @@ class T(unittest.TestCase):
         self.assertIsNone(scraper.match(Q, "Samsung Galaxy S24 Ultra 512GB")[1])
         self.assertIsNone(scraper.match(Q, "Phone Case for Galaxy")[1])
 
+import analytics
+def _o(k, price, match="confirmed", region="IR"):
+    return dict(key=k, marketplace=k, region=region, seller="s", title="t", url="u%s%s" % (k, price), price=price, match=match, updated_ts=None, updated_kind="first_seen")
+class V8(unittest.TestCase):
+    def test_anomaly_and_stats(self):
+        offs = [_o("a", 100), _o("b", 101), _o("c", 99), _o("d", 102), _o("e", 98), _o("f", 10)]
+        analytics.detect(offs, [])
+        self.assertEqual([o["key"] for o in offs if o["anomaly"]], ["f"])
+        an = analytics.analyze("v8p", 0, offs)
+        self.assertEqual(an["stats"]["min"]["price"], 98); self.assertEqual(an["reports"][0]["side"], "min")
+        self.assertTrue(an["reports"][0]["pending"]); self.assertIn("wmean", [m["id"] for m in an["methods"]])
+        self.assertEqual(an["decision"]["veto"], "ACT"); self.assertTrue(98 <= an["decision"]["price"] <= 102)
+    def test_label_overrides_and_wait(self):
+        offs = [_o("a", 100), _o("b", 101), _o("c", 99), _o("d", 102), _o("e", 98), _o("f", 10)]
+        analytics.detect(offs, [dict(key="f", url="uf10", price=10, label="normal", flagged=1)])
+        self.assertFalse(any(o["anomaly"] for o in offs))
+        an = analytics.analyze("v8q", 0, [_o("a", 100), _o("a", 101)])
+        self.assertEqual(an["decision"]["veto"], "WAIT"); self.assertTrue(an["decision"]["needs"])
+    def test_hold_and_endpoints(self):
+        c = appmod.app.test_client()
+        pid = c.post("/api/products", json=dict(title="Test Phone", models=["256GB"], cost=500, min_margin=5)).get_json()["id"]
+        an = analytics.analyze(pid, 0, [_o(k, 100 + i) for i, k in enumerate("abcdef")])
+        self.assertEqual(an["decision"]["veto"], "HOLD")
+        self.assertEqual(c.post("/api/manual_offer", json=dict(product_id=pid, price=95000000, seller="x")).status_code, 200)
+        self.assertEqual(c.post("/api/price_label", json=dict(product_id=pid, key="a", label="normal", price=1)).status_code, 200)
+        self.assertEqual(c.post("/api/freshness", json=dict(hours=12)).get_json()["default_h"], 12)
+        self.assertEqual(c.post("/api/decision", json=dict(product_id=pid, action="approve", price=120)).status_code, 200)
+        self.assertEqual(c.delete("/api/products/" + pid).status_code, 200)
+
 def fake_factory(fail):
     def fake(url, mode="fast", timeout=25, raw=False, direct=False):
         host = url.split("/")[2]

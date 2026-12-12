@@ -47,11 +47,11 @@ async function grab(m,urls,opt){opt=opt||{};urls=urls||m.urls.slice(0,1);const t
   if(got){last=Object.assign({key:m.key},got);if(looksLoaded(got.html))break}}
  last.html=clean(last.html);last.trace=tr.join(" > ");return last}
 function build(p,mi,res){const r=rng(p.id+mi),now=Date.now()/1000,
- offers=res.offers.map(o=>({id:o.url||o.title,key:o.key,region:o.region,marketplace:o.marketplace,seller:o.seller,title:o.title,price:o.price,updated:o.updated_ts||res.scraped_at,ukind:o.updated_kind,match:o.match,why:o.why,url:o.url})),
+ offers=res.offers.map(o=>({id:o.url||o.title,key:o.key,region:o.region,marketplace:o.marketplace,seller:o.seller,title:o.title,price:o.price,anom:o.anomaly,anr:o.anomaly_reason,updated:o.updated_ts||res.scraped_at,ukind:o.updated_kind,match:o.match,why:o.why,url:o.url})),
  pr=offers.filter(o=>o.match!="unverified"&&o.match!="rejected").map(o=>o.price),b=med(pr.length?pr:offers.map(o=>o.price));let h=[],v=b*.9;for(let i=0;i<90;i++){v*=1+(r()-.46)*.025;h.push(v)}const k=b/h[89];h=h.map(x=>x*k);
  const cost=h.map((x,i)=>x*.78*(1+Math.sin(i/9)*.02+(i>70?.05:0))),dem=h.map((x,i)=>r()<.25?0:Math.round(12+r()*14-(x-b)*.5)),
  pts=Array.from({length:28},()=>{const pr=b*(.9+r()*.2);return[pr,Math.max(2,60-(pr-b)*2.2*(1+mi*.3)+(r()-.5)*10)]}),
- el=-(1.2+r()*1.1);return{b,h,offers,cost,dem,pts,el,ci:[el-.35,el+.3],an:[12,33,58,74],fac:[["Competitor price",.82],["Exchange rate",.64],["Seasonality",.41],["Promotions",.35],["Stock-outs",.18]],stage:["Growth","Maturity","Introduction"][mi%3],rel:Math.round(70+r()*25),failed:res.failed_markets||[],nf:res.not_found||[],fx:res.fx||null}}
+ el=-(1.2+r()*1.1);return{b,h,offers,cost,dem,pts,el,ci:[el-.35,el+.3],an:[12,33,58,74],fac:[["Competitor price",.82],["Exchange rate",.64],["Seasonality",.41],["Promotions",.35],["Stock-outs",.18]],stage:["Growth","Maturity","Introduction"][mi%3],rel:Math.round(70+r()*25),failed:res.failed_markets||[],nf:res.not_found||[],fx:res.fx||null,a8:res.analysis||null}}
 let FXV={USD:1864000,EUR:2000000,CNY:260000,AED:508000},FXI=null;
 function setFx(f){if(f&&f.rates_rial)FXV=f.rates_rial;FXI=f}
 const API={products:async()=>{const{r,j}=await http("/api/products");if(!r.ok)throw Error("products failed");return j},
@@ -75,5 +75,5 @@ const API={products:async()=>{const{r,j}=await http("/api/products");if(!r.ok)th
   if(j&&r.ok)return build(p,mi,j);
   const x=Error((j&&j.message)||"Scrape failed (HTTP "+r.status+")");x.failed=(j&&j.failed_markets)||[];x.nf=(j&&j.not_found)||[];x.partial=j&&j.offers&&j.offers.length?{p,mi,res:j}:null;throw x},
  fx:()=>FXV};
-API.products().then(l=>{l.forEach(x=>{if(!PRODUCTS.some(y=>y.id==x.id))PRODUCTS.push(x)})}).catch(()=>{});
+API.products().then(l=>{l.forEach(x=>{const y=PRODUCTS.find(y=>y.id==x.id);if(y)Object.assign(y,x);else PRODUCTS.push(x)});try{const h=JSON.parse(localStorage.getItem('pm-hidden')||'[]');for(let i=PRODUCTS.length-1;i>=0;i--)if(h.includes(PRODUCTS[i].id))PRODUCTS.splice(i,1)}catch(e){}try{render()}catch(e){}}).catch(()=>{});
 http("/api/fx").then(({r,j})=>{if(r.ok)setFx(j)}).catch(()=>{});

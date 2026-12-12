@@ -85,3 +85,72 @@ def set_setting(k, v):
             c.execute("DELETE FROM settings WHERE k=?", (k,))
         else:
             c.execute("INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, json.dumps(v)))
+
+# ---- v8: product economics, labels, events, decisions, manual offers ----
+def init8():
+    with conn() as c:
+        c.executescript("""
+CREATE TABLE IF NOT EXISTS labels(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id TEXT,model_idx INTEGER,key TEXT,url TEXT,price REAL,label TEXT,flagged INTEGER,ts REAL);
+CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id TEXT,model_idx INTEGER,ts REAL,kind TEXT,sev TEXT,text TEXT,seen INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id TEXT,model_idx INTEGER,ts REAL,suggested REAL,price REAL,action TEXT,note TEXT);
+CREATE TABLE IF NOT EXISTS manual_offers(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id TEXT,model_idx INTEGER,marketplace TEXT,seller TEXT,price REAL,url TEXT,ts REAL);""")
+        for col in ("cost REAL", "price REAL", "min_margin REAL", "max_change REAL"):
+            try: c.execute("ALTER TABLE products ADD COLUMN " + col)
+            except sqlite3.OperationalError: pass
+_init0 = init
+def init():
+    _init0(); init8()
+_P = ("cost", "price", "min_margin", "max_change")
+def upsert_product8(p):
+    upsert_product(p)
+    with _lock, conn() as c:
+        c.execute("UPDATE products SET cost=?,price=?,min_margin=?,max_change=? WHERE id=?", (*[_f(p.get(k)) for k in _P], p["id"]))
+def _f(v):
+    try: return float(v) if v not in (None, "") else None
+    except (TypeError, ValueError): return None
+def products8():
+    with conn() as c:
+        return [dict(id=r["id"], title=r["title"], sku=r["sku"], models=json.loads(r["models"]), source=r["source"],
+                     **{k: r[k] for k in _P}) for r in c.execute("SELECT * FROM products ORDER BY created")]
+def delete_product(pid):
+    with _lock, conn() as c:
+        for t in ("products",):
+            c.execute("DELETE FROM %s WHERE id=?" % t, (pid,))
+        for t in ("labels", "events", "decisions", "manual_offers", "verdicts"):
+            c.execute("DELETE FROM %s WHERE product_id=?" % t, (pid,))
+def add_label(pid, mi, key, url, price, label, flagged):
+    with _lock, conn() as c:
+        c.execute("DELETE FROM labels WHERE product_id=? AND key=? AND (url=? OR ABS(price-?)<1e-9)", (pid, key, url, price))
+        c.execute("INSERT INTO labels(product_id,model_idx,key,url,price,label,flagged,ts) VALUES(?,?,?,?,?,?,?,?)", (pid, mi, key, url, price, label, int(bool(flagged)), time.time()))
+def labels(pid=None):
+    with conn() as c:
+        q, a = ("SELECT * FROM labels WHERE product_id=? ORDER BY ts", (pid,)) if pid else ("SELECT * FROM labels ORDER BY ts DESC LIMIT 200", ())
+        return [dict(r) for r in c.execute(q, a)]
+def add_event(pid, mi, kind, sev, text, dedupe_s=3600):
+    with _lock, conn() as c:
+        if c.execute("SELECT 1 FROM events WHERE product_id=? AND kind=? AND text=? AND ts>?", (pid, kind, text, time.time() - dedupe_s)).fetchone():
+            return
+        c.execute("INSERT INTO events(product_id,model_idx,ts,kind,sev,text) VALUES(?,?,?,?,?,?)", (pid, mi, time.time(), kind, sev, text))
+def events(pid=None, limit=40):
+    with conn() as c:
+        q, a = ("SELECT * FROM events WHERE product_id=? ORDER BY ts DESC LIMIT ?", (pid, limit)) if pid else ("SELECT * FROM events ORDER BY ts DESC LIMIT ?", (limit,))
+        return [dict(r) for r in c.execute(q, a)]
+def mark_seen():
+    with _lock, conn() as c: c.execute("UPDATE events SET seen=1")
+def add_decision(pid, mi, suggested, price, action, note):
+    with _lock, conn() as c:
+        c.execute("INSERT INTO decisions(product_id,model_idx,ts,suggested,price,action,note) VALUES(?,?,?,?,?,?,?)", (pid, mi, time.time(), suggested, price, action, note or ""))
+def decisions(pid, limit=20):
+    with conn() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM decisions WHERE product_id=? ORDER BY ts DESC LIMIT ?", (pid, limit))]
+def add_manual(pid, mi, marketplace, seller, price, url):
+    with _lock, conn() as c:
+        return c.execute("INSERT INTO manual_offers(product_id,model_idx,marketplace,seller,price,url,ts) VALUES(?,?,?,?,?,?,?)", (pid, mi, marketplace, seller, price, url, time.time())).lastrowid
+def del_manual(mid):
+    with _lock, conn() as c: c.execute("DELETE FROM manual_offers WHERE id=?", (mid,))
+def manual(pid, mi):
+    with conn() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM manual_offers WHERE product_id=? AND model_idx=?", (pid, mi))]
+def last_two_runs(pid, mi):
+    with conn() as c:
+        return [r["id"] for r in c.execute("SELECT id FROM runs WHERE product_id=? AND model_idx=? ORDER BY ts DESC LIMIT 2", (pid, mi))]
