@@ -180,7 +180,7 @@ def plan():
     q = (request.args.get("q") or "").strip()
     if not q:
         return err(400, "bad_request", "q is required")
-    return jsonify(query=q, markets=[dict(key=m["key"], name=m["name"], render=m["render"], api=bool(m["api"]),
+    return jsonify(query=q, markets=[dict(key=m["key"], name=m["name"], render=m["render"], api=bool(m["api"]), region=m["region"],
                                           urls=[scraper.url_for(m, s) for s in scraper.ladder(q, m)]) for m in MARKETS])
 
 PAGES = {}   # token -> pages posted so far (lets the dashboard add retry pages without re-uploading everything)

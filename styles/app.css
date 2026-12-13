@@ -30,11 +30,9 @@ td{white-space:normal;word-break:break-word;min-width:56px;max-width:320px}td a{
 .g>.cd,.g2>.cd{min-width:0}.kv{overflow-wrap:anywhere}
 @media(max-width:1000px){.g2{grid-template-columns:1fr}.dd{width:min(360px,92vw)}}
 @media(max-width:700px){
- table.rc,table.rc tbody{display:block;width:100%}table.rc tr.rh{display:none}
- table.rc tr{display:block;margin:0 0 10px;border:1px solid var(--ln);border-radius:12px;background:var(--s1);padding:4px 10px}
- table.rc td{display:flex;justify-content:space-between;align-items:baseline;gap:12px;border-bottom:1px dashed #243040;padding:7px 0;max-width:none;text-align:end}
- table.rc td:last-child{border-bottom:0}table.rc td::before{content:attr(data-l);color:var(--mu);font-size:12px;text-align:start;flex:none;max-width:42%}
- table.rc td[data-l=""]::before{display:none}table.rc td>*{min-width:0}tr:hover td{background:none}
  .md>div{width:96vw;padding:12px}.row{gap:6px}.row button{flex:1 1 auto}.dd{top:auto}.kv{font-size:17px}h1{font-size:18px}
 }
 @media(max-width:380px){.g{grid-template-columns:1fr}}
+
+.pt td,.pt th{padding:8px 10px}.pt .nm{min-width:160px}.pt tr.cur td{background:#1c3d7826}.pt .vb{display:flex;gap:4px;flex-wrap:wrap}.pt button{padding:3px 8px;font-size:12px}
+.tw table{min-width:560px}
