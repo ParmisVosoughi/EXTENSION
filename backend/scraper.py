@@ -22,17 +22,32 @@ ACCESSORY = {"case", "cover", "protector", "glass", "charger", "cable", "strap",
 FA2EN = {"سامسونگ": "samsung", "اپل": "apple", "آیفون": "iphone", "ایفون": "iphone", "شیائومی": "xiaomi", "هوآوی": "huawei", "هواوی": "huawei",
          "گوگل": "google", "پیکسل": "pixel", "نوکیا": "nokia", "ایسوس": "asus", "لنوو": "lenovo", "ایسر": "acer", "ریلمی": "realme",
          "وان‌پلاس": "oneplus", "سونی": "sony", "گلکسی": "galaxy", "ردمی": "redmi", "پوکو": "poco", "اولترا": "ultra", "پرو": "pro",
-         "مکس": "max", "پلاس": "plus", "مینی": "mini", "ایر": "air", "لپ‌تاپ": "laptop", "مک‌بوک": "macbook", "ایرپاد": "airpods"}
+         "مکس": "max", "پلاس": "plus", "مینی": "mini", "ایر": "air", "لپ‌تاپ": "laptop", "مک‌بوک": "macbook", "ایرپاد": "airpods", "نمایشگر": "display", "ال‌سی‌دی": "lcd"}
 
 def tokens(s, drop_colors=False):
     s = s.lower().translate(_DIG)
+    s = re.sub(r"ال[\u200c\s]*سی[\u200c\s]*دی", "lcd", s)
+    s = re.sub(r"تاچ", "touch", s)
     s = re.sub(r"(\d+)\s*(گیگابایت|گیگ)", r"\1gb", s)
     s = re.sub(r"(\d+)\s*(ترابایت|ترا)", r"\1tb", s)
     s = re.sub(r"(\d+)\s*(gb|tb|mb|mah|hz|inch|mm|w)\b", r"\1\2", s)
     t = {FA2EN.get(x, x) for x in re.findall(r"[a-z0-9]+|[\u0600-\u06ff\u200c]+", s)}
     return ((t - COLORS) or t) if drop_colors else t
 
+def parts(q):
+    return [x.strip() for x in q.split("|") if x.strip()] or [q]
+
 def match(query, title, fa=False):
+    best = (0, None)
+    for q in parts(query):
+        r = _match(q, title, fa)
+        if r[1] and (not best[1] or r[0] > best[0]):
+            best = r
+        elif not best[1] and r[0] > best[0]:
+            best = r
+    return best
+
+def _match(query, title, fa=False):
     q, t = tokens(query, True), tokens(title)
     if not q:
         return 0, None
@@ -59,10 +74,19 @@ class NotFound(Exception):
 
 EN2FA = {v: k for k, v in FA2EN.items() if k not in ("ایفون", "هواوی", "ایر", "لپ‌تاپ", "اولترا")}
 EN2FA["ultra"] = "اولترا"
+EN2FA["lcd"] = "ال سی دی"
+EN2FA["touch"] = "تاچ"
+EN2FA["display"] = "نمایشگر"
 NO_RESULTS = re.compile(r"(no results|0 results|did not match any|nothing found|no products found|نتیجه‌ای|نتیجه ای|یافت نشد|موردی یافت|محصولی یافت|没有找到|見つかりません|ничего не найдено)", re.I)
 
 def ladder(query, m=None):
     """Search strings, most specific first. Persian-script markets also get a Persian-brand variant."""
+    ps = parts(query)
+    if len(ps) > 1:   # "English name | Persian name": search both, Persian first on Persian-script markets
+        a, b = ladder(ps[0], m), ladder(ps[1], m)
+        out = (b + a) if m and m.get("fa") else (a + b)
+        return list(dict.fromkeys(out))
+    query = ps[0]
     core = " ".join(w for w in query.split() if w.lower() not in COLORS) or query
     short = " ".join(w for w in core.split() if not re.fullmatch(r"\d+\s*(gb|tb)", w, re.I)) or core
     out = [core, short]
@@ -187,7 +211,7 @@ def torob_sellers(raw, query):
                 st, html = F.fetch(r["url"], "fast", TIMEOUT, False, direct=True)
                 _dump("torob_%d_page.html" % n, html)
                 soup = BeautifulSoup(html, "lxml")
-                items = from_jsonld(soup, r["url"], "IRR")
+                items = from_jsonld(soup, r["url"], "IRR", first_only=True)
                 if not any(i.get("seller") for i in items):
                     items = []
                     for blob in _json_blobs(soup):

@@ -66,17 +66,20 @@ def resolve(b):
     """Common request parsing -> (pid, mi, query, keys) or an error response."""
     p = b.get("product") or {}
     pid, mi = b.get("product_id") or p.get("id"), int(b.get("model_idx") or 0)
-    stored = {x["id"]: x for x in db.products()}
+    stored = {x["id"]: x for x in db.products8()}
     if p.get("title"):
         pid = pid or "p" + hashlib.sha1(p["title"].lower().encode()).hexdigest()[:10]
         p["id"] = pid
         db.upsert_product(p); stored[pid] = p
     prod = stored.get(pid)
     query = (b.get("query") or "").strip()
+    fa = ((p.get("title_fa") if "title_fa" in p else (prod or {}).get("title_fa")) or "").strip()
     if not query and prod:
         models = prod.get("models") or ["Default"]
         m = models[mi] if mi < len(models) else "Default"
         query = (prod["title"] + ("" if m == "Default" else " " + m)).strip()
+        if fa:
+            query += " | " + fa + ("" if m == "Default" else " " + m)
     if not query or not pid:
         return err(400, "bad_request", "product (id+title) or query is required")
     keys = b.get("markets") or [m["key"] for m in MARKETS]
@@ -232,7 +235,55 @@ def hist(pid):
 
 db.init()
 threading.Thread(target=lambda: fx.snapshot(), daemon=True).start()   # warm the exchange-rate cache
+# ---- live refresh: re-reads every market that needs no browser tab (JSON APIs + plain HTTP), merges with the last run's other markets ----
+LIVE_SEC = int(os.environ.get("PM_LIVE_SEC", 120))
+LIVE_KEYS = [m["key"] for m in MARKETS if m.get("api") or not m["render"]]
+
+def live_refresh(pid, mi, query):
+    rid = _latest(pid, mi)
+    if not rid:
+        return
+    snap = fx.snapshot()
+    new, _, _ = scraper.run_markets([BY_KEY[k] for k in LIVE_KEYS], query, lambda m: scraper.scrape_market(m, query, snap))
+    if not new:
+        return
+    new = scraper.fix_units(new, snap)
+    got = {o["key"] for o in new}
+    old = [o for o in db.run_offers(rid) if o["key"] not in got and o["key"] != "manual"]
+    all_o = learn(pid, old + new) + manual_offers(pid, mi, snap)
+    nrid, _ = db.save_run(pid, mi, query, [m["key"] for m in MARKETS], all_o, [])
+    try:
+        body = db.run_offers(nrid)
+        a = analytics.analyze(pid, mi, body)
+        title = next((p["title"] for p in db.products() if p["id"] == pid), "")[:40]
+        analytics.events_for(pid, mi, db.run_offers(rid), body, a, title)
+    except Exception:
+        pass
+
+def live_loop():
+    import time
+    time.sleep(30)
+    while True:
+        try:
+            for p in db.products8():
+                fa = (p.get("title_fa") or "").strip()
+                for mi, m in enumerate(p.get("models") or ["Default"]):
+                    if not _latest(p["id"], mi):
+                        continue   # only products already analysed once
+                    q = (p["title"] + ("" if m == "Default" else " " + m)).strip()
+                    if fa:
+                        q += " | " + fa + ("" if m == "Default" else " " + m)
+                    try:
+                        live_refresh(p["id"], mi, q)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        time.sleep(LIVE_SEC)
+
 if __name__ == "__main__":
+    if LIVE_SEC > 0:
+        threading.Thread(target=live_loop, daemon=True).start()
     app.run("127.0.0.1", int(os.environ.get("PM_PORT", 8787)), threaded=True)
 
 def _latest(pid, mi):

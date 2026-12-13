@@ -82,9 +82,9 @@ def _offer_price(of):
     raw = of.get("price") or of.get("lowPrice") or (ps.get("price") if isinstance(ps, dict) else None)
     return to_number(str(raw)) if raw not in (None, "") else None
 
-def from_jsonld(soup, base, cur):
+def from_jsonld(soup, base, cur, first_only=False):
     """schema.org Product(s); every offer inside (AggregateOffer.offers / offers list) becomes one item with its seller."""
-    out = []
+    out, groups = [], []
     for s in soup.find_all("script", type="application/ld+json"):
         try:
             data = json.loads(s.string or s.get_text() or "")
@@ -103,6 +103,9 @@ def from_jsonld(soup, base, cur):
                 if isinstance(of, dict):
                     sub = of.get("offers")
                     flat += [x for x in sub if isinstance(x, dict)] if isinstance(sub, list) and sub else [of]
+            if not flat:
+                continue
+            grp = len(out)
             img = o.get("image")
             img = img[0] if isinstance(img, list) and img else img
             img = img.get("url") if isinstance(img, dict) else img
@@ -112,9 +115,18 @@ def from_jsonld(soup, base, cur):
                     continue
                 sl = of.get("seller")
                 seller = (sl.get("name") if isinstance(sl, dict) else sl) or ""
+                if not seller and isinstance(of.get("name"), str) and of["name"].strip() != name.strip():
+                    seller = of["name"].strip()   # Torob: Offer.name is the shop name
                 out.append(dict(title=name.strip(), price=v, currency=of.get("priceCurrency") or cur,
                                 url=urljoin(base, of.get("url") or o.get("url") or base),
-                                image=urljoin(base, img) if isinstance(img, str) else "", seller=seller if isinstance(seller, str) else ""))
+                                image=urljoin(base, img) if isinstance(img, str) else "", seller=seller if isinstance(seller, str) else "", _g=grp))
+            groups.append(grp)
+    if first_only and out:   # product page: the main product is the one with the most offers (others are "related items")
+        from collections import Counter
+        g = Counter(i["_g"] for i in out).most_common(1)[0][0]
+        out = [i for i in out if i["_g"] == g]
+    for i in out:
+        i.pop("_g", None)
     return out
 
 def from_selectors(soup, sel, base, cur):

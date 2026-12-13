@@ -64,3 +64,9 @@ python tests/test_backend.py
 - **New marketplace:** add it to `backend/markets.py`, and its domain to `content_scripts.matches` in `manifest.json`.
 - **Translations:** add pairs to `FA` in `js/i18n.js`.
 - **Later migration to Vite + React + TS:** the data layer and page logic are already separated; port `data.js` first.
+
+## v1.0 changes
+- **Live prices**: the backend re-reads every market that needs no browser tab (Torob, Digikala APIs + plain-HTTP shops) every 2 min (`PM_LIVE_SEC`, 0 = off); the dashboard redraws every 30 s. No re-run needed.
+- **Fewer tabs**: API markets never open tabs; pages are cached 10 min; max 2 tabs at once.
+- **Seller names** on Torob now come from each offer (e.g. "قطعات موبایل سفیر").
+- **Persian product name** field (Add/Edit product): both names are searched; "ال سی دی"/"تاچ" ≙ LCD/touch in matching.

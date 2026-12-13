@@ -20,7 +20,7 @@ async function http(path,opt,retry=1){let r;try{r=await fetch(BACKEND+path,Objec
  let j=null;try{j=await r.json()}catch(e){}return{r,j}}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 function pool(n){let a=0;const q=[];const nx=()=>{if(a<n&&q.length){a++;const[f,s,j]=q.shift();f().then(s,j).finally(()=>{a--;nx()})}};return f=>new Promise((s,j)=>{q.push([f,s,j]);nx()})}
-const fetchPool=pool(6),tabPool=pool(4),retryPool=pool(2);
+const fetchPool=pool(6),tabPool=pool(2),retryPool=pool(2);
 const CUR="(?:[$€£¥₹₩₽₫฿]|USD|تومان|ریال|руб|円|원|元)";
 const LOADED=new RegExp(CUR+"\\s?\\d|\\d[\\d,.٬٫]{2,}\\s?"+CUR+"|[\\d۰-۹]{1,3}(?:[,٬][\\d۰-۹]{3}){1,}","g");
 function looksLoaded(h){if(!h)return false;const t=h.replace(/<(script|style)[\s\S]*?<\/\1>/gi," ");return(t.match(LOADED)||[]).length>=4||(h.match(/"(?:selling_|final_|sale_)?price"\s*:\s*"?\d/gi)||[]).length>=4}
@@ -40,7 +40,9 @@ async function tabHtml(u,ms=40000){const tab=await chrome.tabs.create({url:u,act
    if(looksLoaded(html)&&Date.now()-t0>4000&&stable>=2)break}
   if(!html&&!note)note=rerr?"page not readable: "+rerr:"stalled "+Math.round((Date.now()-t0)/1000)+"s, tab status "+(st||"?")+" (site slow/blocked: check VPN/proxy)"}
  finally{delete NAVERR[tab.id];chrome.tabs.remove(tab.id).catch(()=>{})}return{html,note}}
-async function grab(m,urls,opt){opt=opt||{};urls=urls||m.urls.slice(0,1);const tr=[];let last={key:m.key,status:0,html:"",url:urls[0]};
+const HC=new Map();   // url -> {t,res}: pages are reused for 10 min, so re-analysing never reopens tabs
+async function grab(m,urls,opt){opt=opt||{};urls=urls||m.urls.slice(0,1);const ck=urls.join("|"),hc=HC.get(ck);if(hc&&Date.now()-hc.t<6e5&&!opt.fresh)return hc.res;const res=await grab0(m,urls,opt);if(res.html)HC.set(ck,{t:Date.now(),res});return res}
+async function grab0(m,urls,opt){const tr=[];let last={key:m.key,status:0,html:"",url:urls[0]};
  for(const u of urls){let got=null;
   if(!m.render&&!opt.tabOnly){try{const r=await fetchPool(()=>fetchHtml(u));tr.push("fetch HTTP "+r.status);got=r}catch(e){tr.push(e.name==="AbortError"?"fetch timeout 25s":"fetch failed: "+e.message)}}
   if(!got||!looksLoaded(got.html)){try{const r=await tabPool(()=>tabHtml(u,opt.ms));tr.push("tab "+r.html.length+"B"+(r.note?" ("+r.note+")":""));if(r.html)got={status:200,html:r.html,url:u}}catch(e){tr.push("tab failed: "+e.message)}}
@@ -56,10 +58,10 @@ let FXV={USD:1864000,EUR:2000000,CNY:260000,AED:508000},FXI=null;
 function setFx(f){if(f&&f.rates_rial)FXV=f.rates_rial;FXI=f}
 const API={products:async()=>{const{r,j}=await http("/api/products");if(!r.ok)throw Error("products failed");return j},
  analysis:async(pid,mi)=>{const p=PRODUCTS.find(x=>x.id==pid);if(!p)throw Error("Product not found");
-  const q=(p.title+(p.models[mi]&&p.models[mi]!=="Default"?" "+p.models[mi]:"")).trim();
+  const mv=p.models[mi]&&p.models[mi]!=="Default"?" "+p.models[mi]:"",q=(p.title+mv).trim()+(p.title_fa?" | "+p.title_fa.trim()+mv:"");
   const pl=await http("/api/plan?q="+encodeURIComponent(q));if(!pl.r.ok){const x=Error("Backend plan failed (HTTP "+pl.r.status+")");x.failed=[];throw x}
-  const prod={id:p.id,title:p.title,sku:p.sku,models:p.models,source:p.source||""},base={product:prod,model_idx:mi,query:q},post=o=>http("/api/ingest",{method:"POST",body:JSON.stringify(Object.assign({},base,o))});
-  const MS=pl.j.markets,pages=await Promise.all(MS.map(m=>grab(m).catch(e=>({key:m.key,status:0,html:"",trace:"grab failed: "+e.message}))));
+  const prod={id:p.id,title:p.title,title_fa:p.title_fa||"",sku:p.sku,models:p.models,source:p.source||""},base={product:prod,model_idx:mi,query:q},post=o=>http("/api/ingest",{method:"POST",body:JSON.stringify(Object.assign({},base,o))});
+  const MS=pl.j.markets,pages=await Promise.all(MS.filter(m=>!m.api).map(m=>grab(m).catch(e=>({key:m.key,status:0,html:"",trace:"grab failed: "+e.message}))));
   // second chance (quieter network, 2 tabs at a time, 50s) for markets that returned nothing for a non-fatal reason (timeout / stalled)
   const redo=pages.filter(p=>!p.html&&!FATAL.test(p.trace)).map(p=>MS.find(m=>m.key===p.key)).filter(m=>m&&!m.api);
   if(redo.length){const rp=await Promise.all(redo.map(m=>retryPool(()=>grab(m,null,{tabOnly:true,ms:50000})).catch(e=>({key:m.key,status:0,html:"",trace:"grab failed: "+e.message}))));
@@ -67,7 +69,9 @@ const API={products:async()=>{const{r,j}=await http("/api/products");if(!r.ok)th
   let token=null;
   try{let ev=await post({pages,dry:true});token=ev.j&&ev.j.token;
    for(let rd=1;rd<=2&&ev.r.ok&&token;rd++){   // markets whose page loaded but showed nothing usable get the next (shorter / Persian-brand) search URL
-    const c=[...ev.j.failed_markets.filter(f=>f.kind==="parse"),...ev.j.not_found].map(f=>MS.find(m=>m.key===f.key)).filter(m=>m&&m.urls[rd]);
+    const fbk=rd===1?ev.j.failed_markets.filter(f=>MS.find(m=>m.key===f.key&&m.api)):[];
+    if(fbk.length){const fp=await Promise.all(fbk.map(f=>grab(MS.find(m=>m.key===f.key)).catch(e=>({key:f.key,status:0,html:"",trace:"grab failed: "+e.message}))));ev=await post({token,pages:fp,dry:true,markets:fbk.map(f=>f.key)})}
+    const c=[...ev.j.failed_markets.filter(f=>f.kind==="parse"&&!fbk.some(x=>x.key===f.key)),...ev.j.not_found].map(f=>MS.find(m=>m.key===f.key)).filter(m=>m&&m.urls[rd]);
     if(!c.length)break;const np=await Promise.all(c.map(m=>grab(m,[m.urls[rd]]).catch(e=>({key:m.key,status:0,html:"",trace:"grab failed: "+e.message}))));
     ev=await post({token,pages:np,dry:true,markets:c.map(m=>m.key)})}}catch(e){token=null}
   const{r,j}=await post(token?{token,pages:[]}:{pages});
