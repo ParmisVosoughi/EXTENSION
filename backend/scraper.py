@@ -182,11 +182,15 @@ def _align_units(items, ref):
     ps = sorted(i["price"] for i in items)
     if not ps or not ref:
         return
-    ratio = ps[len(ps) // 2] / ref
+    ratio = ps[0] / ref   # the search hit is the cheapest offer
     f = .1 if 7 <= ratio <= 13 else None
     for i in items:
         i["price"] = i["price"] * f if f else i["price"]
         i["currency"] = "IRT"
+
+PAGE_HTML = {}   # prk -> (ts, html): Torob product pages read by the user's own browser (works when the server is blocked)
+def _prk(u):
+    return (re.search(r"/p/([0-9a-f-]{8,})", u or "") or [None, ""])[1]
 
 def torob_sellers(raw, query):
     """Search hits are Torob 'base products' (shop_text is only '12 shops'). Real seller names + prices come from, in order:
@@ -196,7 +200,7 @@ def torob_sellers(raw, query):
     for n, r in enumerate(hits):
         items, notes = [], []
         prk = r.get("prk") or (re.search(r"/p/([0-9a-f-]{8,})", r["url"]) or [None, ""])[1]
-        for i, ep in enumerate(TOROB_EP if prk else []):
+        for i, ep in enumerate(TOROB_EP if prk and not PAGE_HTML.get(prk) else []):
             try:
                 st, txt = F.fetch(ep.format(prk=prk), "fast", TIMEOUT, True, direct=True)
                 _dump("torob_%d_api%d.json" % (n, i), txt)
@@ -206,6 +210,16 @@ def torob_sellers(raw, query):
                 notes.append("api%d: HTTP %s, no seller records" % (i, st))
             except Exception as e:
                 notes.append("api%d: %s" % (i, str(e)[:80]))
+        bp = PAGE_HTML.get(prk)
+        if not items and bp and time.time() - bp[0] < 900:
+            try:
+                items = from_jsonld(BeautifulSoup(bp[1], "lxml"), r["url"], "IRR", first_only=True)
+                if not any(i.get("seller") for i in items):
+                    items = []
+                    for blob in _json_blobs(BeautifulSoup(bp[1], "lxml")):
+                        items += from_json_sellers(blob, r["url"], "IRT", r["title"])
+            except Exception as e:
+                notes.append("browser page: %s" % str(e)[:80])
         if not items:
             try:
                 st, html = F.fetch(r["url"], "fast", TIMEOUT, False, direct=True)
@@ -354,6 +368,11 @@ def ingest(query, pages, keys=None, snap=None):
     snap = snap or fx.snapshot()
     by = {}
     for p in pages:
+        if p.get("key") == "torobp":
+            if p.get("html") and _prk(p.get("url")):
+                PAGE_HTML[_prk(p["url"])] = (time.time(), p["html"])
+                _API_MEMO.clear()
+            continue
         by.setdefault(p.get("key"), []).append(p)
     def worker(m):
         err = None

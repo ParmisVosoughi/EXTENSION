@@ -200,8 +200,9 @@ def ingest():
         PAGES.pop(next(iter(PAGES)))
     snap = fx.snapshot()
     offers, failed, notfound = scraper.ingest(query, pages, keys, snap)
+    need = sorted({o["url"] for o in offers if o["key"] == "torob" and "seller list not read" in (o.get("why") or "")})
     if b.get("dry"):   # evaluation only (the dashboard uses it to decide which markets deserve another search URL)
-        return jsonify(ok=True, token=tok, failed_markets=failed, not_found=notfound, offers=len(offers))
+        return jsonify(ok=True, token=tok, failed_markets=failed, not_found=notfound, offers=len(offers), need_pages=need)
     return respond(pid, mi, query, keys, offers, failed, notfound, snap)
 
 @app.post("/api/scrape")
@@ -248,6 +249,9 @@ def live_refresh(pid, mi, query):
     if not new:
         return
     new = scraper.fix_units(new, snap)
+    new = [o for o in new if "seller list not read" not in (o.get("why") or "")]   # never replace real seller names with a placeholder
+    if not new:
+        return
     got = {o["key"] for o in new}
     old = [o for o in db.run_offers(rid) if o["key"] not in got and o["key"] != "manual"]
     all_o = learn(pid, old + new) + manual_offers(pid, mi, snap)

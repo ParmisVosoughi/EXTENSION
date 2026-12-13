@@ -68,6 +68,9 @@ const API={products:async()=>{const{r,j}=await http("/api/products");if(!r.ok)th
    rp.forEach(r=>{const i=pages.findIndex(p=>p.key===r.key);if(i>=0){r.trace=pages[i].trace+" >> retry: "+r.trace;pages[i]=r}})}
   let token=null;
   try{let ev=await post({pages,dry:true});token=ev.j&&ev.j.token;
+   // Torob seller names: product pages are read by the browser itself (cookies, not blocked), then sent to the backend
+   if(ev.r.ok&&ev.j.need_pages&&ev.j.need_pages.length){const tp=await Promise.all(ev.j.need_pages.slice(0,3).map(async u=>{try{const r=await fetchPool(()=>fetchHtml(u));if(r.status<400&&r.html.length>5000)return{key:"torobp",url:u,html:clean(r.html)}}catch(e){}try{const r=await tabPool(()=>tabHtml(u,30000));return{key:"torobp",url:u,html:clean(r.html)}}catch(e){return null}}));
+    ev=await post({token,pages:tp.filter(Boolean),dry:true,markets:["torob"]})}
    for(let rd=1;rd<=2&&ev.r.ok&&token;rd++){   // markets whose page loaded but showed nothing usable get the next (shorter / Persian-brand) search URL
     const fbk=rd===1?ev.j.failed_markets.filter(f=>MS.find(m=>m.key===f.key&&m.api)):[];
     if(fbk.length){const fp=await Promise.all(fbk.map(f=>grab(MS.find(m=>m.key===f.key)).catch(e=>({key:f.key,status:0,html:"",trace:"grab failed: "+e.message}))));ev=await post({token,pages:fp,dry:true,markets:fbk.map(f=>f.key)})}
