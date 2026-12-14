@@ -1,6 +1,7 @@
 import json, os, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ["PM_DB"] = os.path.join(tempfile.mkdtemp(), "t.db")
+os.environ.setdefault("PM_FX_POLL", "0")
 import fetcher, extract, scraper, app as appmod
 from markets import MARKETS, BY_KEY
 
@@ -253,5 +254,61 @@ class N(unittest.TestCase):
         ladder = scraper.ladder("Samsung Galaxy S25 Ultra 256GB Titanium Black", BY_KEY["asangsm"]); self.assertEqual(ladder[0], "سامسونگ گلکسی S25 اولترا")
         pages = [{"key": "amazon", "status": 200, "html": "<html></html>" * 400}, {"key": "amazon", "url": "https://amazon.com/s", "status": 200, "html": LD}]
         o2, f2, n2 = scraper.ingest("Samsung Galaxy S25 Ultra 256GB", pages, ["amazon"], snap); self.assertEqual((len(o2), f2), (1, []))
+
+
+class V13(unittest.TestCase):
+    def setUp(self):
+        import db, fx, analytics
+        db.init(); self.db, self.fx, self.an = db, fx, analytics
+    def test_tgju_parsing_and_sanity(self):
+        j = json.dumps({"current": {"price_dollar_rl": {"p": "1,864,000", "dp": "0.5", "dt": "low"}, "price_eur": {"p": "2,000,000", "dp": "1.1", "dt": "high"}}})
+        d = self.fx._tgju_json_all(j)
+        self.assertEqual(d["price_dollar_rl"], (1864000, -0.5)); self.assertEqual(d["price_eur"][0], 2000000)
+        h = '<tr data-market-nameslug="price_dollar_rl" data-price="1,870,000"><tr data-market-nameslug="price_eur" data-price="2,010,000">'
+        self.assertEqual(self.fx._tgju_html_all(h)["price_eur"][0], 2010000)
+        self.assertEqual(self.fx._sane("JPY", 12500, 1864000, .0067), 12500)
+        self.assertEqual(self.fx._sane("JPY", 125, 1864000, .0067), 12500)
+        self.assertIsNone(self.fx._sane("EUR", 5, 1864000, 1.08))
+    def test_live_poll_updates_history_and_rates(self):
+        import time
+        body = json.dumps({"current": {"price_dollar_rl": {"p": "1,900,000", "dp": "1", "dt": "high"}, "price_eur": {"p": "2,050,000"}, "geram18": {"p": "9,000,000"}}})
+        orig = self.fx.F.fetch
+        self.fx.F.fetch = lambda *a, **k: (200, body)
+        try:
+            self.fx.db.set_setting("usd_toman_manual", None)
+            self.assertTrue(self.fx.poll_once())
+            pub = self.fx.public(self.fx.snapshot())
+        finally:
+            self.fx.F.fetch = orig
+        self.assertTrue(pub["live"]); self.assertEqual(pub["rates_rial"]["USD"], 1900000); self.assertEqual(pub["rates_rial"]["EUR"], 2050000)
+        self.assertEqual(pub["changes"]["USD"], 1.0); self.assertEqual(pub["extras"]["GOLD18"], 9000000)
+        self.assertGreaterEqual(len(self.fx.history("USD", 1)), 1)
+        self.assertAlmostEqual(self.fx.snapshot()["cross"]["EUR"] * 1900000, 2050000, delta=2)
+    def test_judge_scenarios_and_fx_linked_floor(self):
+        import time
+        now = time.time()
+        self.db.upsert_product8(dict(id="pj", title="X", sku="-", models=["Default"], source="", cost=70.0, price=76.0, min_margin=3, max_change=10, fx_linked=True, cost_ref=150000.0))
+        offs = [dict(key=["torob", "digikala", "emalls"][i % 3], marketplace="m", seller="s%d" % i, title="t", url="u%d" % i, price=p, match="confirmed", region="IR", why="", updated_ts=now)
+                for i, p in enumerate([74, 75, 75.5, 76, 76.5, 77, 78, 79, 74.5, 75.2])]
+        a = self.an.analyze("pj", 0, offs, now); d = a["decision"]
+        self.assertIn(d["veto"], ("ACT", "WAIT", "HOLD"))
+        if d["price"] is not None:
+            self.assertGreaterEqual(d["price"], d["range"]["lo"] - 1e-9)
+            self.assertIn(d["judge"]["grade"], "ABCD"); self.assertTrue(d["judge"]["checks"])
+            self.assertEqual({s["name"] for s in d["scenarios"]} >= {"aggressive", "balanced", "premium"}, True)
+        self.assertEqual(len(d["curve"]), 41); self.assertTrue(all(0 <= (c["idx"] or 0) <= 100 for c in d["curve"]))
+        self.assertGreater(d["context"]["cost_eff"], 70.0)   # dollar rose since the cost was entered (150k -> live rate) -> replacement cost is higher
+        json.dumps(a)
+    def test_product_save_keeps_dollar_link(self):
+        c = appmod.app.test_client()
+        r = c.post("/api/products", json=dict(title="Dollar Phone", cost=50, fx_linked=True, models=["A"])); pid = r.get_json()["id"]
+        p = next(x for x in c.get("/api/products").get_json() if x["id"] == pid)
+        self.assertEqual(p["fx_linked"], 1); self.assertTrue(p["cost_ref"] and p["cost_ref"] > 0)
+        ref = p["cost_ref"]; c.post("/api/products", json=dict(id=pid, title="Dollar Phone", cost=50, fx_linked=False, models=["A"]))
+        p = next(x for x in c.get("/api/products").get_json() if x["id"] == pid); self.assertEqual((p["fx_linked"], p["cost_ref"]), (0, ref))
+    def test_fx_endpoints(self):
+        c = appmod.app.test_client()
+        self.assertEqual(c.get("/api/fx").status_code, 200)
+        self.assertIn("points", c.get("/api/fx/history?code=USD&days=7").get_json()); self.assertIsInstance(c.get("/api/fx/sparks").get_json(), dict)
 
 if __name__ == "__main__": unittest.main(verbosity=2)

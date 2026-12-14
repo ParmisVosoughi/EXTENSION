@@ -94,17 +94,18 @@ CREATE TABLE IF NOT EXISTS labels(id INTEGER PRIMARY KEY AUTOINCREMENT,product_i
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id TEXT,model_idx INTEGER,ts REAL,kind TEXT,sev TEXT,text TEXT,seen INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS decisions(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id TEXT,model_idx INTEGER,ts REAL,suggested REAL,price REAL,action TEXT,note TEXT);
 CREATE TABLE IF NOT EXISTS manual_offers(id INTEGER PRIMARY KEY AUTOINCREMENT,product_id TEXT,model_idx INTEGER,marketplace TEXT,seller TEXT,price REAL,url TEXT,ts REAL);""")
-        for col in ("title_fa TEXT", "cost REAL", "price REAL", "min_margin REAL", "max_change REAL"):
+        for col in ("title_fa TEXT", "cost REAL", "price REAL", "min_margin REAL", "max_change REAL", "fx_linked INTEGER DEFAULT 0", "cost_ref REAL"):
             try: c.execute("ALTER TABLE products ADD COLUMN " + col)
             except sqlite3.OperationalError: pass
 _init0 = init
 def init():
     _init0(); init8()
-_P = ("title_fa", "cost", "price", "min_margin", "max_change")
+_P = ("title_fa", "cost", "price", "min_margin", "max_change", "fx_linked", "cost_ref")
 def upsert_product8(p):
     upsert_product(p)
     with _lock, conn() as c:
-        c.execute("UPDATE products SET title_fa=?,cost=?,price=?,min_margin=?,max_change=? WHERE id=?", ((p.get("title_fa") or "").strip(), *[_f(p.get(k)) for k in _P[1:]], p["id"]))
+        c.execute("UPDATE products SET title_fa=?,cost=?,price=?,min_margin=?,max_change=?,fx_linked=?,cost_ref=? WHERE id=?",
+                  ((p.get("title_fa") or "").strip(), *[_f(p.get(k)) for k in _P[1:5]], 1 if p.get("fx_linked") else 0, _f(p.get("cost_ref")), p["id"]))
 def _f(v):
     try: return float(v) if v not in (None, "") else None
     except (TypeError, ValueError): return None

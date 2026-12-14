@@ -9,6 +9,13 @@
 
 Chrome 116+ required.
 
+## v13 (live FX, silent refresh, advanced pricing judge)
+- **No more page refresh on updates**: price updates are fetched silently every 20 s; the page redraws only if data really changed, and scroll position, open fields and focus are preserved. Rate ticks never redraw the page - numbers are patched in place.
+- **Live exchange rates from tgju.org**: the backend reads tgju every 10 s (`PM_FX_POLL`, 0 = off) for USD, EUR, GBP, AED, TRY, CNY, CAD, AUD, CHF, JPY, RUB, INR, SAR, KWD, IQD (+ gold/coin tiles) and stores every reading in `fx_history`. The UI polls `/api/fx` every 5 s. A manual USD rate in settings still overrides.
+- **Currency Intelligence** is fully wired: live tiles with 24 h change and sparklines, real history chart (24h/7d/30d/90d), converter between any currencies / Toman / Rial, dollar-exposure table for the selected product. Dashboard currency card and Cost Shock use the same real data.
+- **Pricing Decision**: new estimator `profit_optimal`, market-trend and learned-from-your-decisions modifiers, dollar-linked replacement cost (product option "Cost follows the dollar"), a **Decision judge** (grade A-D, score, 8-10 checks, advice), alternative prices (aggressive / balanced / premium / profit-optimal, one-click "Use") and a what-if simulator built from live offers (no sample data).
+- New API: `/api/fx/history?code=USD&days=30`, `/api/fx/sparks`. DB: new `fx_history` table and product columns `fx_linked`, `cost_ref` are added automatically; existing data is untouched.
+
 ## v9 (strict review fixes)
 - آشکارساز ناهنجاری بر اساس منطقه (ایران/خارج) قضاوت می‌کند؛ قیمت ارزان‌تر خارجی دیگر اشتباهاً حذف نمی‌شود.
 - کف حداقل حاشیه قانون سخت است (سقف تغییر قیمت نمی‌تواند زیرش بزند)؛ HOLD قیمت نمی‌دهد؛ estimator دورِ cost_plus حذف شد.

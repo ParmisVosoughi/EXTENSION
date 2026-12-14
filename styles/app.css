@@ -36,3 +36,5 @@ td{white-space:normal;word-break:break-word;min-width:56px;max-width:320px}td a{
 
 .pt td,.pt th{padding:8px 10px}.pt .nm{min-width:160px}.pt tr.cur td{background:#1c3d7826}.pt .vb{display:flex;gap:4px;flex-wrap:wrap}.pt button{padding:3px 8px;font-size:12px}
 .tw table{min-width:560px}
+
+.fxt.sel{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac) inset}.fxt .spk{height:34px;overflow:hidden}.fxt .spk .ch{height:34px;width:100%}.fxt:hover{background:var(--s2)}

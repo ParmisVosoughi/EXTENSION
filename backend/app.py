@@ -48,6 +48,13 @@ def add_product():
         if k == "min_margin" and v is not None and v > 90 or k == "max_change" and v is not None and not 0 < v <= 100:
             return err(400, "bad_request", k + " is out of range")
     p["models"] = [str(x).strip() for x in (p.get("models") or []) if str(x).strip()] or ["Default"]
+    old = next((x for x in db.products8() if x["id"] == p["id"]), None)
+    p["fx_linked"] = bool(p.get("fx_linked"))
+    cost = db._f(p.get("cost"))
+    if cost and (not old or old.get("cost") != cost or not old.get("cost_ref")):
+        p["cost_ref"] = fx.get_usd_toman()["value"]      # dollar rate at the moment the cost was entered (basis of the replacement-cost floor)
+    else:
+        p["cost_ref"] = old.get("cost_ref") if old else None
     db.upsert_product8(p)
     return jsonify(id=p["id"])
 
@@ -173,7 +180,18 @@ def set_settings():
 
 @app.get("/api/fx")
 def get_fx():
+    fx.ensure_poller()
     return jsonify(fx.public(fx.snapshot(refresh=request.args.get("refresh") == "1")))
+
+@app.get("/api/fx/history")
+def fx_history():
+    code = (request.args.get("code") or "USD").upper()
+    days = max(1, min(400, int(request.args.get("days") or 30)))
+    return jsonify(code=code, days=days, points=fx.history(code, days), change=fx.change_pct(code, days * 24))
+
+@app.get("/api/fx/sparks")
+def fx_sparks():
+    return jsonify(fx.sparks(int(request.args.get("days") or 7)))
 
 @app.get("/api/plan")
 def plan():
@@ -286,6 +304,7 @@ def live_loop():
         time.sleep(LIVE_SEC)
 
 if __name__ == "__main__":
+    fx.ensure_poller()
     if LIVE_SEC > 0:
         threading.Thread(target=live_loop, daemon=True).start()
     app.run("127.0.0.1", int(os.environ.get("PM_PORT", 8787)), threaded=True)
