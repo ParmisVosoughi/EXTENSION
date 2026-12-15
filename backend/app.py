@@ -1,7 +1,8 @@
 """PriceMind backend. Run: python app.py  (http://127.0.0.1:8787)"""
-import hashlib, os, threading, uuid
+import hashlib, json, os, threading, time, uuid
 from flask import Flask, jsonify, request
 import db, fx, scraper, analytics
+import snapshots as SN
 from markets import MARKETS, BY_KEY
 
 app = Flask(__name__)
@@ -61,6 +62,7 @@ def add_product():
 @app.delete("/api/products/<pid>")
 def del_product(pid):
     db.delete_product(pid)
+    with db.conn() as c: c.execute("DELETE FROM snapshots WHERE product_id=?", (pid,))
     return jsonify(ok=True)
 
 def shape(rid, ts, pid, mi, query, offers, failed, cached=False):
@@ -133,22 +135,100 @@ def manual_offers(pid, mi, snap):
                         match="confirmed", why="Entered manually by you", src_ts=m["ts"]))
     return out
 
-def respond(pid, mi, query, keys, offers, failed, notfound, snap):
-    offers = learn(pid, offers) + manual_offers(pid, mi, snap)
-    prev = db.last_two_runs(pid, mi)
-    rid, ts = db.save_run(pid, mi, query, keys, offers, failed)
-    body = shape(rid, ts, pid, mi, query, db.run_offers(rid), failed)
-    body.update(failed_markets=failed, not_found=notfound, fx=fx.public(snap))
-    try:
-        body["analysis"] = analytics.analyze(pid, mi, body["offers"])
-        title = (next((p["title"] for p in db.products() if p["id"] == pid), "") or "")[:40]
-        analytics.events_for(pid, mi, db.run_offers(prev[0]) if prev else [], body["offers"], body["analysis"], title)
-    except Exception as e:   # analytics must never break the scrape result
-        body["analysis_error"] = str(e)
-    if failed and not body["offers"] and not notfound:   # total failure only; partial results are a normal 200
-        names = ", ".join(f["market"] for f in failed)
-        return err(502, "extraction_failed", "Could not extract product data from: " + names,
-                   **{k: v for k, v in body.items() if k != "failed_markets"}, failed_markets=failed)
+_PL = {}
+def _plock(pid, mi):
+    with SN._L:
+        return _PL.setdefault((pid, int(mi)), threading.RLock())
+
+def _osig(offs):
+    return sorted((o["key"], o["url"], round(o["price"], 6), o["match"]) for o in offs)
+
+def inputs_sig(pid, mi):
+    """Everything (besides the offers) the analysis depends on: when none of it changed, the stored analysis is reused as-is."""
+    with db.conn() as c:
+        p = c.execute("SELECT title,title_fa,models,cost,price,min_margin,max_change,fx_linked,cost_ref FROM products WHERE id=?", (pid,)).fetchone()
+        a = [tuple(c.execute("SELECT COUNT(*),COALESCE(MAX(ts),0),COALESCE(MAX(id),0) FROM %s WHERE product_id=?" % t, (pid,)).fetchone())
+             for t in ("labels", "verdicts", "manual_offers", "decisions")]
+    try: u = round(fx.snapshot()["usd_toman"] / 100)
+    except Exception: u = 0
+    raw = json.dumps([list(p) if p else None, a, db.get_setting("freshness"), db.get_setting("anom_k"), u, int(time.time() // SN.BUCKET)], default=str)
+    return hashlib.sha1(raw.encode()).hexdigest()[:16]
+
+def compute(pid, mi, base):
+    """Offers (as stored) -> (analysis, offers with manual entries, regions and update times)."""
+    snap = fx.snapshot()
+    offs = learn(pid, [dict(o) for o in base if o["key"] != "manual"])
+    for o in offs:
+        o.pop("anomaly", None); o.pop("anomaly_reason", None)
+    offs += manual_offers(pid, mi, snap)
+    for o in offs:
+        o.setdefault("updated_ts", o.get("src_ts")); o.setdefault("updated_kind", "first_seen")
+        o["region"] = (BY_KEY.get(o["key"]) or {"region": "MAN"})["region"]
+    return analytics.analyze(pid, mi, offs), offs
+
+def make_body(pid, mi, query, rid, ts, base, failed, notfound, events_prev=None):
+    an, offs = compute(pid, mi, base)
+    body = dict(product_id=pid, model_idx=mi, query=query, run_id=rid, scraped_at=ts, cached=False, offers=offs, failed_markets=failed,
+                not_found=notfound, fx=fx.public(fx.snapshot()), history=db.history(pid, mi), analysis=an)
+    if events_prev is not None:
+        try:
+            title = (next((p["title"] for p in db.products() if p["id"] == pid), "") or "")[:40]
+            analytics.events_for(pid, mi, events_prev, offs, an, title)
+        except Exception as e:   # analytics must never break the stored result
+            body["analysis_error"] = str(e)
+    return body
+
+def _publish(pid, mi, query, rid, ts, base, failed, notfound, changed, targets, now, live, prev_off):
+    """Write the snapshot row of each target market-config (independent per config)."""
+    sig, out = inputs_sig(pid, mi), None
+    for cfg, keys in targets:
+        sub = [o for o in base if o["key"] in keys or o["key"] == "manual"]
+        sf = [f for f in failed if f["key"] in keys]
+        ex = SN.get(pid, mi, cfg)
+        if ex and ex["data"] and not changed and ex["sig"] == sig and ex["run_id"] == rid:
+            body = ex["data"]; body["scraped_at"] = now
+            SN.touch(pid, mi, cfg, now, sig, body, live=live)
+        else:
+            body = make_body(pid, mi, query, rid, ts, sub, sf, notfound, prev_off if changed else None)
+            SN.put(pid, mi, cfg, keys, query, rid, ts, (ex or {}).get("fetched_ts") if live else now, sig, body,
+                   partial=bool(sf), live_ts=now if live else (ex or {}).get("live_ts"))
+        out = out or (body, cfg)
+    return out
+
+def commit(pid, mi, query, cfg_in, offers, failed, notfound, carry=True, live=False, targets=None):
+    """Single write path for fresh market data. Never replaces good data with a failure; never stores an identical run twice.
+    -> (status, body_or_message, cfg) with status in ok | kept"""
+    cfg, keys = SN.norm_cfg(cfg_in, BY_KEY)
+    targets = targets or [(cfg, keys)]
+    with _plock(pid, mi):
+        now, snap = time.time(), fx.snapshot()
+        pr = db.latest_run(pid, mi)
+        prev_off = db.run_offers(pr["id"]) if pr else []
+        real_prev = [o for o in prev_off if o["key"] != "manual"]
+        if not offers and (failed or real_prev):   # nothing new could be read: keep what we have, only note the failure
+            msg = ", ".join(f["market"] for f in failed) or "no offers found"
+            for c_, k_ in targets: SN.fail(pid, mi, c_, k_, query, "refresh failed (" + msg + "); showing last good data")
+            return "kept", msg, cfg
+        base = learn(pid, offers) + manual_offers(pid, mi, snap)
+        if carry and failed and prev_off:   # a market that failed keeps its last good offers instead of vanishing
+            got = {o["key"] for o in base}
+            base += [o for o in prev_off if o["key"] in ({f["key"] for f in failed} - got) and o["key"] != "manual"]
+        unchanged = bool(pr and _osig(base) == _osig(prev_off) and
+                         {f["key"] for f in failed} == {f["key"] for f in json.loads(pr["failed"] or "[]")})
+        if unchanged:
+            rid, ts = pr["id"], pr["ts"]; db.touch_state([o["url"] for o in base], now)
+        else:
+            rid, ts = db.save_run(pid, mi, query, keys, base, failed)
+        body, c0 = _publish(pid, mi, query, rid, ts if not unchanged else pr["ts"], db.run_offers(rid), failed, notfound, not unchanged, targets, now, live, prev_off)
+        return "ok", body, c0
+
+def respond(pid, mi, query, keys, offers, failed, notfound, snap, cfg=None):
+    st, body, cfg_id = commit(pid, mi, query, cfg or keys, offers, failed, notfound)
+    if st == "kept":
+        s = SN.get(pid, mi, cfg_id)
+        return err(502, "extraction_failed", "Could not refresh from: " + body + " (previous data kept)", failed_markets=failed, not_found=notfound,
+                   **({k: v for k, v in s["data"].items() if k not in ("failed_markets", "not_found")} if s and s["data"] else {}))
+    body = dict(body, cfg=cfg_id)
     return jsonify(ok=True, partial=bool(failed), **body)
 
 @app.get("/api/settings")
@@ -221,7 +301,7 @@ def ingest():
     need = sorted({o["url"] for o in offers if o["key"] == "torob" and "seller list not read" in (o.get("why") or "")})
     if b.get("dry"):   # evaluation only (the dashboard uses it to decide which markets deserve another search URL)
         return jsonify(ok=True, token=tok, failed_markets=failed, not_found=notfound, offers=len(offers), need_pages=need)
-    return respond(pid, mi, query, keys, offers, failed, notfound, snap)
+    return respond(pid, mi, query, keys, offers, failed, notfound, snap, b.get("cfg"))
 
 @app.post("/api/scrape")
 def scrape():
@@ -230,13 +310,25 @@ def scrape():
     if not isinstance(r, tuple) or len(r) != 4:
         return r
     pid, mi, query, keys = r
-    if not b.get("refresh"):
-        c = db.cached_run(pid, mi, query, keys, TTL)
-        if c:
-            return jsonify(ok=True, **shape(c[0], c[1], pid, mi, query, db.run_offers(c[0]), [], True))
-    snap = fx.snapshot()
-    offers, failed, notfound = scraper.scrape_all(query, keys, snap)
-    return respond(pid, mi, query, keys, offers, failed, notfound, snap)
+    cfg, ks = SN.norm_cfg(b.get("cfg") or keys, BY_KEY)
+    if not b.get("refresh"):   # snapshot first: no scraper runs while a fresh one exists
+        s = SN.get(pid, mi, cfg)
+        if s and s["data"] and not SN.meta(s)["stale"]:
+            return jsonify(ok=True, **dict(s["data"], cached=True, cfg=cfg))
+    ok, job = SN.claim(pid, mi, "scrape")
+    if not ok:   # same product+model already being scraped: wait for that run instead of starting another
+        for _ in range(240):
+            time.sleep(1)
+            if not SN.updating(pid, mi): break
+        s = SN.get(pid, mi, cfg)
+        if s and s["data"]: return jsonify(ok=True, **dict(s["data"], cached=True, cfg=cfg))
+        return err(409, "busy", "A scrape for this product is already running")
+    try:
+        snap = fx.snapshot()
+        offers, failed, notfound = scraper.scrape_all(query, ks, snap)
+        return respond(pid, mi, query, ks, offers, failed, notfound, snap, ks)
+    finally:
+        SN.release(pid, mi, job["id"])
 
 @app.get("/api/products/<pid>/offers")
 def offers(pid):
@@ -252,42 +344,145 @@ def offers(pid):
 def hist(pid):
     return jsonify(db.history(pid, int(request.args.get("model_idx", 0))))
 
-db.init()
+db.init(); SN.init()
 threading.Thread(target=lambda: fx.snapshot(), daemon=True).start()   # warm the exchange-rate cache
-# ---- live refresh: re-reads every market that needs no browser tab (JSON APIs + plain HTTP), merges with the last run's other markets ----
-LIVE_SEC = int(os.environ.get("PM_LIVE_SEC", 120))
-LIVE_KEYS = [m["key"] for m in MARKETS if m.get("api") or not m["render"]]
+
+def _latest(pid, mi):
+    r = db.latest_run(pid, mi)
+    return r["id"] if r else None
+
+def _nq(q): return " ".join((q or "").lower().split())
+def expected_query(prod, mi):
+    models = prod.get("models") or ["Default"]; m = models[mi] if mi < len(models) else "Default"; fa = (prod.get("title_fa") or "").strip()
+    q = (prod["title"] + ("" if m == "Default" else " " + m)).strip()
+    return q + (" | " + fa + ("" if m == "Default" else " " + m) if fa else "")
+
+def snapshot_for(pid, mi, cfg_in):
+    """Stored snapshot for (product, model, market-config): instant, never scrapes. Re-derives the analysis only when its inputs changed.
+    Falls back to the latest stored run (so data saved before snapshots existed shows up immediately)."""
+    cfg, keys = SN.norm_cfg(cfg_in, BY_KEY)
+    with _plock(pid, mi):
+        s = SN.get(pid, mi, cfg)
+        prod = next((p for p in db.products8() if p["id"] == pid), None)
+        if s and s["data"] and prod and _nq(s["query"]) != _nq(expected_query(prod, mi)):   # product renamed / variants changed: old data answers another query
+            with db.conn() as c_: c_.execute("DELETE FROM snapshots WHERE product_id=? AND model_idx=?", (pid, mi))
+            s = None
+        if not (s and s["data"]):
+            pr = db.latest_run(pid, mi)
+            if not pr or not set(keys) <= set(json.loads(pr["markets"] or "[]")):
+                return None, cfg, s
+            if not prod: return None, cfg, s
+            base = [o for o in db.run_offers(pr["id"]) if o["key"] in keys or o["key"] == "manual"]
+            fk = [f for f in json.loads(pr["failed"] or "[]") if f.get("key") in keys]
+            with db.conn() as c_: q = (c_.execute("SELECT query FROM runs WHERE id=?", (pr["id"],)).fetchone() or [""])[0]
+            if _nq(q) != _nq(expected_query(prod, mi)): return None, cfg, s
+            body = make_body(pid, mi, q, pr["id"], pr["ts"], base, fk, [])
+            SN.put(pid, mi, cfg, keys, q, pr["id"], pr["ts"], pr["ts"], inputs_sig(pid, mi), body, partial=bool(fk))
+            return SN.get(pid, mi, cfg), cfg, None
+        sig = inputs_sig(pid, mi)
+        if s["sig"] != sig:   # product economics / labels / verdicts / freshness settings (or time bucket) changed: cheap re-derivation, no scraping
+            an, offs = compute(pid, mi, s["data"]["offers"])
+            s["data"].update(analysis=an, offers=offs, fx=fx.public(fx.snapshot()), history=db.history(pid, mi))
+            SN.touch(pid, mi, cfg, s["fetched_ts"], sig, s["data"]); s["sig"] = sig
+        return s, cfg, None
+
+@app.get("/api/snapshot")
+def get_snapshot():
+    pid, mi = request.args.get("product_id"), int(request.args.get("model_idx", 0))
+    s, cfg, bad = snapshot_for(pid, mi, request.args.get("cfg"))
+    if not s:
+        return err(404, "no_snapshot", "No stored snapshot yet", cfg=cfg, meta=SN.meta(bad) if bad else None)
+    body = dict(s["data"], cached=True, cfg=cfg)
+    return jsonify(ok=True, meta=SN.meta(s), **body)
+
+@app.get("/api/snapshots")
+def list_snapshots():
+    return jsonify(snapshots=SN.all_meta(), policy=SN.policy(), jobs=[dict(product_id=k[0], model_idx=k[1], kind=j["kind"]) for k, j in list(SN.JOBS.items()) if SN.updating(*k)])
+
+@app.post("/api/refresh/claim")
+def refresh_claim():
+    b = request.get_json(silent=True) or {}
+    pid, mi = b.get("product_id"), int(b.get("model_idx") or 0)
+    if not pid: return err(400, "bad_request", "product_id is required")
+    ok, j = SN.claim(pid, mi, "client", lease=int(b.get("lease") or 240))
+    return jsonify(ok=True, granted=ok, job=j["id"] if ok else None, running=None if ok else j["kind"])
+
+@app.post("/api/refresh/release")
+def refresh_release():
+    b = request.get_json(silent=True) or {}
+    SN.release(b.get("product_id"), int(b.get("model_idx") or 0), b.get("job"))
+    err_msg = b.get("error")
+    if err_msg and b.get("product_id"):   # a failed client refresh: record it, keep the last good snapshot
+        cfg, keys = SN.norm_cfg(b.get("cfg"), BY_KEY)
+        SN.fail(b["product_id"], int(b.get("model_idx") or 0), cfg, keys, b.get("query") or "", str(err_msg))
+    return jsonify(ok=True)
+
+@app.get("/api/refresh_policy")
+def get_policy():
+    return jsonify(SN.policy())
+
+@app.post("/api/refresh_policy")
+def set_policy():
+    try:
+        return jsonify(ok=True, **SN.set_policy(request.get_json(silent=True) or {}))
+    except (ValueError, TypeError) as e:
+        return err(400, "bad_request", str(e))
+
+@app.get("/api/analysis")
+def analysis():
+    pid, mi = request.args.get("product_id"), int(request.args.get("model_idx", 0))
+    cfg = request.args.get("cfg")
+    s, _, _ = snapshot_for(pid, mi, cfg)
+    if not s:   # legacy callers without a matching config: use the latest stored run
+        rid = _latest(pid, mi)
+        if not rid:
+            return err(404, "not_found", "No run yet")
+        an, offs = compute(pid, mi, db.run_offers(rid))
+        return jsonify(analysis=an, offers=offs)
+    return jsonify(analysis=s["data"]["analysis"], offers=s["data"]["offers"])
+
+# ---- live refresh: re-reads the markets that need no browser tab (JSON APIs + plain HTTP) on their own per-source interval ----
+LIVE_MARKETS = [m for m in MARKETS if m.get("api") or not m["render"]]
+LAST = {}   # (market, pid, mi) -> last attempt (also gated by the persisted snapshot times, so a backend restart never triggers a rescrape wave)
+
+def _persisted_ts(pid, mi):
+    return max([max(r.get("fetched_ts") or 0, r.get("live_ts") or 0) for r in SN.rows(pid, mi)] or [0])
 
 def live_refresh(pid, mi, query):
-    rid = _latest(pid, mi)
-    if not rid:
+    pr = db.latest_run(pid, mi)
+    if not pr or SN.updating(pid, mi):
         return
-    snap = fx.snapshot()
-    new, _, _ = scraper.run_markets([BY_KEY[k] for k in LIVE_KEYS], query, lambda m: scraper.scrape_market(m, query, snap))
-    if not new:
+    pol, now = SN.policy(), time.time()
+    p0 = _persisted_ts(pid, mi)
+    due = [m for m in LIVE_MARKETS if now - max(LAST.get((m["key"], pid, mi), 0), p0) >= SN.interval(m, pol)]
+    if not due:
         return
-    new = scraper.fix_units(new, snap)
-    new = [o for o in new if "seller list not read" not in (o.get("why") or "")]   # never replace real seller names with a placeholder
-    if not new:
+    ok, job = SN.claim(pid, mi, "live", lease=180)
+    if not ok:
         return
-    got = {o["key"] for o in new}
-    old = [o for o in db.run_offers(rid) if o["key"] not in got and o["key"] != "manual"]
-    all_o = learn(pid, old + new) + manual_offers(pid, mi, snap)
-    nrid, _ = db.save_run(pid, mi, query, [m["key"] for m in MARKETS], all_o, [])
     try:
-        body = db.run_offers(nrid)
-        a = analytics.analyze(pid, mi, body)
-        title = next((p["title"] for p in db.products() if p["id"] == pid), "")[:40]
-        analytics.events_for(pid, mi, db.run_offers(rid), body, a, title)
-    except Exception:
-        pass
+        for m in due: LAST[(m["key"], pid, mi)] = now
+        snap = fx.snapshot()
+        new, _, _ = scraper.run_markets(due, query, lambda m: scraper.scrape_market(m, query, snap))
+        if not new:
+            return
+        new = [o for o in scraper.fix_units(new, snap) if "seller list not read" not in (o.get("why") or "")]   # never replace real seller names with a placeholder
+        if not new:
+            return
+        got = {o["key"] for o in new}
+        old = [o for o in db.run_offers(pr["id"]) if o["key"] not in got and o["key"] != "manual"]
+        rows_ = SN.rows(pid, mi)
+        tg = [(r["cfg"], r["keys"]) for r in rows_ if r["data"]] or [SN.norm_cfg(None, BY_KEY)]
+        commit(pid, mi, query, None, old + new, [], [], carry=False, live=True, targets=tg)
+    finally:
+        SN.release(pid, mi, job["id"])
 
 def live_loop():
-    import time
     time.sleep(30)
     while True:
+        pol = SN.policy()
         try:
-            for p in db.products8():
+            for p in (db.products8() if pol["live_sec"] > 0 else []):
                 fa = (p.get("title_fa") or "").strip()
                 for mi, m in enumerate(p.get("models") or ["Default"]):
                     if not _latest(p["id"], mi):
@@ -295,37 +490,14 @@ def live_loop():
                     q = (p["title"] + ("" if m == "Default" else " " + m)).strip()
                     if fa:
                         q += " | " + fa + ("" if m == "Default" else " " + m)
-                    try:
-                        live_refresh(p["id"], mi, q)
-                    except Exception:
-                        pass
+                    SN.enqueue((p["id"], mi), lambda pid=p["id"], mi=mi, q=q: live_refresh(pid, mi, q))   # bounded parallel queue, de-duplicated
         except Exception:
             pass
-        time.sleep(LIVE_SEC)
+        time.sleep(20 if pol["live_sec"] > 0 else 60)   # cadence of the check; each source is gated by its own interval
 
-if __name__ == "__main__":
+def start_background():
     fx.ensure_poller()
-    if LIVE_SEC > 0:
-        threading.Thread(target=live_loop, daemon=True).start()
-    app.run("127.0.0.1", int(os.environ.get("PM_PORT", 8787)), threaded=True)
-
-def _latest(pid, mi):
-    with db.conn() as c:
-        r = c.execute("SELECT id FROM runs WHERE product_id=? AND model_idx=? ORDER BY ts DESC LIMIT 1", (pid, mi)).fetchone()
-    return r["id"] if r else None
-
-@app.get("/api/analysis")
-def analysis():
-    pid, mi = request.args.get("product_id"), int(request.args.get("model_idx", 0))
-    rid = _latest(pid, mi)
-    if not rid:
-        return err(404, "not_found", "No run yet")
-    offs = learn(pid, [o for o in db.run_offers(rid) if o["key"] != "manual"]) + manual_offers(pid, mi, fx.snapshot())
-    for o in offs:
-        o.setdefault("updated_ts", o.get("src_ts"))
-        o.setdefault("updated_kind", "first_seen")
-        o["region"] = (BY_KEY.get(o["key"]) or {"region": "MAN"})["region"]
-    return jsonify(analysis=analytics.analyze(pid, mi, offs), offers=offs)
+    threading.Thread(target=live_loop, daemon=True).start()
 
 @app.post("/api/price_label")
 def price_label():
@@ -397,3 +569,8 @@ def manual_add():
 def manual_del(mid):
     db.del_manual(mid)
     return jsonify(ok=True)
+
+if __name__ == "__main__":
+    fx.ensure_poller()
+    threading.Thread(target=live_loop, daemon=True).start()
+    app.run("127.0.0.1", int(os.environ.get("PM_PORT", 8787)), threaded=True)

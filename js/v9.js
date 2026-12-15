@@ -20,7 +20,7 @@ const sigOf=()=>{const d=S.d;if(!d)return"";const a=d.a8,dc=a&&a.decision;return
 async function bgRefresh(){if(document.hidden||!S.pid||!S.d||S.st!=="ok"||S.m8||S.dd||S.modal)return;
  const a=document.activeElement;if(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)&&$("#app").contains(a))return;   // never disturb typing
  const pid=S.pid,mi=S.mi,before=sigOf();
- try{const[j,e1,e2]=await Promise.all([bg("/api/analysis?product_id="+pid+"&model_idx="+mi),bg("/api/events?limit=30"),bg("/api/events?limit=12&product_id="+pid)]);
+ try{const[j,e1,e2]=await Promise.all([bg("/api/analysis?product_id="+pid+"&model_idx="+mi+"&cfg="+encodeURIComponent(SNAP.cfg())),bg("/api/events?limit=30"),bg("/api/events?limit=12&product_id="+pid)]);
   if(pid!=S.pid||mi!=S.mi||!S.d||S.m8||S.dd||S.modal)return;
   S.d.a8=j.analysis;S.d.offers=j.offers.map(mapOffer);S.ev=e1||[];S.evp=e2||[];
   if(sigOf()!==before)render()}catch(e){}}

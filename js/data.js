@@ -61,7 +61,7 @@ const API={products:async()=>{const{r,j}=await http("/api/products");if(!r.ok)th
   const mv=p.models[mi]&&p.models[mi]!=="Default"?" "+p.models[mi]:"",q=(p.title+mv).trim()+(p.title_fa?" | "+p.title_fa.trim()+mv:"");
   const pl=await http("/api/plan?q="+encodeURIComponent(q));if(!pl.r.ok){const x=Error("Backend plan failed (HTTP "+pl.r.status+")");x.failed=[];throw x}
   const prod={id:p.id,title:p.title,title_fa:p.title_fa||"",sku:p.sku,models:p.models,source:p.source||""},base={product:prod,model_idx:mi,query:q},post=o=>http("/api/ingest",{method:"POST",body:JSON.stringify(Object.assign({},base,o))});
-  const IRONLY=()=>{try{return localStorage.getItem("pm-all")!=="1"}catch(e){return true}},MS=pl.j.markets.filter(m=>!IRONLY()||m.region==="IR");base.markets=MS.map(m=>m.key);const pages=await Promise.all(MS.filter(m=>!m.api).map(m=>grab(m).catch(e=>({key:m.key,status:0,html:"",trace:"grab failed: "+e.message}))));
+  const IRONLY=()=>{try{return localStorage.getItem("pm-all")!=="1"}catch(e){return true}},MS=pl.j.markets.filter(m=>!IRONLY()||m.region==="IR");base.markets=MS.map(m=>m.key);base.cfg=base.markets.slice().sort().join(",");const pages=await Promise.all(MS.filter(m=>!m.api).map(m=>grab(m).catch(e=>({key:m.key,status:0,html:"",trace:"grab failed: "+e.message}))));
   // second chance (quieter network, 2 tabs at a time, 50s) for markets that returned nothing for a non-fatal reason (timeout / stalled)
   const redo=pages.filter(p=>!p.html&&!FATAL.test(p.trace)).map(p=>MS.find(m=>m.key===p.key)).filter(m=>m&&!m.api);
   if(redo.length){const rp=await Promise.all(redo.map(m=>retryPool(()=>grab(m,null,{tabOnly:true,ms:30000})).catch(e=>({key:m.key,status:0,html:"",trace:"grab failed: "+e.message}))));
@@ -82,5 +82,5 @@ const API={products:async()=>{const{r,j}=await http("/api/products");if(!r.ok)th
   if(j&&r.ok)return build(p,mi,j);
   const x=Error((j&&j.message)||"Scrape failed (HTTP "+r.status+")");x.failed=(j&&j.failed_markets)||[];x.nf=(j&&j.not_found)||[];x.partial=j&&j.offers&&j.offers.length?{p,mi,res:j}:null;throw x},
  fx:()=>FXV};
-API.products().then(l=>{l.forEach(x=>{const y=PRODUCTS.find(y=>y.id==x.id);if(y)Object.assign(y,x);else PRODUCTS.push(x)});try{const h=JSON.parse(localStorage.getItem('pm-hidden')||'[]');for(let i=PRODUCTS.length-1;i>=0;i--)if(h.includes(PRODUCTS[i].id))PRODUCTS.splice(i,1)}catch(e){}try{render()}catch(e){}}).catch(()=>{});
+API.products().then(l=>{l.forEach(x=>{const y=PRODUCTS.find(y=>y.id==x.id);if(y)Object.assign(y,x);else PRODUCTS.push(x)});try{const h=JSON.parse(localStorage.getItem('pm-hidden')||'[]');for(let i=PRODUCTS.length-1;i>=0;i--)if(h.includes(PRODUCTS[i].id))PRODUCTS.splice(i,1)}catch(e){}try{render()}catch(e){}try{SNAP.boot()}catch(e){}}).catch(()=>{});
 http("/api/fx").then(({r,j})=>{if(r.ok)setFx(j)}).catch(()=>{});

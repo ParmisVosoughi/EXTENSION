@@ -38,3 +38,10 @@ td{white-space:normal;word-break:break-word;min-width:56px;max-width:320px}td a{
 .tw table{min-width:560px}
 
 .fxt.sel{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac) inset}.fxt .spk{height:34px;overflow:hidden}.fxt .spk .ch{height:34px;width:100%}.fxt:hover{background:var(--s2)}
+.pmsn{float:inline-end;display:inline-flex;align-items:center;gap:6px;font-size:11px;line-height:1;padding:3px 8px;border:1px solid var(--ln);border-radius:20px;color:var(--mu);cursor:pointer;user-select:none;white-space:nowrap}
+.pmsn i{width:6px;height:6px;border-radius:50%;background:var(--mu);display:inline-block}
+.pmsn-updating{color:var(--ac);border-color:#4f8cff55}.pmsn-updating i{background:var(--ac);animation:pmp 1.2s ease-in-out infinite}
+.pmsn-updated{color:var(--up);border-color:#2fcf8a44}.pmsn-updated i{background:var(--up)}
+.pmsn-error{color:var(--dn);border-color:#ff5d6c55}.pmsn-error i{background:var(--dn)}
+.pmsn-stale{color:var(--wn);border-color:#f5b94255}.pmsn-stale i{background:var(--wn)}
+@keyframes pmp{50%{opacity:.25}}

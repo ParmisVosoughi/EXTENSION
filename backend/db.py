@@ -155,3 +155,12 @@ def manual(pid, mi):
 def last_two_runs(pid, mi):
     with conn() as c:
         return [r["id"] for r in c.execute("SELECT id FROM runs WHERE product_id=? AND model_idx=? ORDER BY ts DESC LIMIT 2", (pid, mi))]
+
+def touch_state(urls, ts):
+    """Listings re-seen with an unchanged price: move last_ts only (no new rows)."""
+    with _lock, conn() as c:
+        c.executemany("UPDATE offer_state SET last_ts=? WHERE url=?", [(ts, u) for u in set(urls)])
+def latest_run(pid, mi):
+    with conn() as c:
+        r = c.execute("SELECT id,ts,failed,markets FROM runs WHERE product_id=? AND model_idx=? ORDER BY ts DESC LIMIT 1", (pid, mi)).fetchone()
+    return dict(r) if r else None

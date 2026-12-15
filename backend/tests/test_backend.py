@@ -149,10 +149,10 @@ def fake_factory(fail):
 class A(unittest.TestCase):
     def setUp(self): self.c = appmod.app.test_client()
     def body(self, **kw):
-        return dict(product={"id": "t1", "title": "Samsung Galaxy S25 Ultra", "models": ["256GB"]}, model_idx=0, refresh=True, **kw)
+        return dict(product={"id": kw.pop("pid", "t1"), "title": "Samsung Galaxy S25 Ultra", "models": ["256GB"]}, model_idx=0, refresh=True, **kw)
     def test_failures_named(self):
         fetcher.fetch = fake_factory({"amazon": "captcha", "ebay": "net", "temu": "empty"}); scraper.F.fetch = fetcher.fetch
-        r = self.c.post("/api/scrape", json=self.body())
+        r = self.c.post("/api/scrape", json=self.body(pid="t_fail"))
         j = r.get_json()
         self.assertEqual(r.status_code, 200); self.assertTrue(j["partial"])
         names = sorted(f["market"] for f in j["failed_markets"])
