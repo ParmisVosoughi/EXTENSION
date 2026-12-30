@@ -3,6 +3,7 @@ import hashlib, json, os, threading, time, uuid
 from flask import Flask, jsonify, request
 import db, fx, scraper, analytics
 import snapshots as SN
+import audit_api
 from markets import MARKETS, BY_KEY
 
 app = Flask(__name__)
@@ -12,7 +13,7 @@ TTL = int(os.environ.get("PM_CACHE_TTL", 900))
 def cors(r):
     r.headers["Access-Control-Allow-Origin"] = "*"
     r.headers["Access-Control-Allow-Headers"] = "Content-Type"
-    r.headers["Access-Control-Allow-Methods"] = "GET,POST,OPTIONS"
+    r.headers["Access-Control-Allow-Methods"] = "GET,POST,PUT,OPTIONS"
     return r
 
 @app.route("/api/<path:_>", methods=["OPTIONS"])
@@ -345,6 +346,7 @@ def hist(pid):
     return jsonify(db.history(pid, int(request.args.get("model_idx", 0))))
 
 db.init(); SN.init()
+audit_api.register(app, compute)
 threading.Thread(target=lambda: fx.snapshot(), daemon=True).start()   # warm the exchange-rate cache
 
 def _latest(pid, mi):
@@ -498,6 +500,7 @@ def live_loop():
 def start_background():
     fx.ensure_poller()
     threading.Thread(target=live_loop, daemon=True).start()
+    audit_api.start_scheduler()
 
 @app.post("/api/price_label")
 def price_label():
@@ -573,4 +576,5 @@ def manual_del(mid):
 if __name__ == "__main__":
     fx.ensure_poller()
     threading.Thread(target=live_loop, daemon=True).start()
+    audit_api.start_scheduler()
     app.run("127.0.0.1", int(os.environ.get("PM_PORT", 8787)), threaded=True)

@@ -45,3 +45,9 @@ td{white-space:normal;word-break:break-word;min-width:56px;max-width:320px}td a{
 .pmsn-error{color:var(--dn);border-color:#ff5d6c55}.pmsn-error i{background:var(--dn)}
 .pmsn-stale{color:var(--wn);border-color:#f5b94255}.pmsn-stale i{background:var(--wn)}
 @keyframes pmp{50%{opacity:.25}}
+
+/* ---- Data Audit ---- */
+.au-3{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));margin-bottom:12px}.au-2{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+.au-bar{display:grid;grid-template-columns:130px 1fr 72px;gap:8px;align-items:center;padding:3px 0;font-size:12px}.au-bar i{height:7px;border-radius:9px;background:var(--ln);overflow:hidden}.au-bar b{display:block;height:100%;background:var(--ac)}.au-bar em{font-style:normal;text-align:end}
+.au-donut{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.au-donut svg{width:150px}.au-donut>div{flex:1;min-width:150px}.au-leg{display:flex;gap:6px;align-items:center;cursor:pointer;font-size:12px}.au-leg i{width:8px;height:8px;border-radius:50%}.au-leg span:nth-child(2){flex:1}
+.au-kv{display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:2px 0}.au-scroll{max-height:460px;overflow:auto}

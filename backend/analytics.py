@@ -360,15 +360,19 @@ def decide(prod, clean, offers, an, fr, vol, now):
                 judge=judge, scenarios=scen, curve=curve, fx=fxi, trend=tr, median=med)
 
 # ---------------- main entry ----------------
+def eligible(offers):
+    """Pricing eligibility of annotated offers -> (clean, used_unverified). Single definition, also used by Data Audit."""
+    cand = [o for o in offers if o.get("match") != "rejected" and not o["anomaly"]]
+    clean = [o for o in cand if o.get("match") != "unverified"]
+    if not clean and cand: return cand, True
+    return clean, False
+
 def analyze(pid, mi, offers, now=None):
     now = now or time.time()
     prod = next((p for p in db.products8() if p["id"] == pid), dict(id=pid, title="", cost=None, price=None))
     labels = db.labels(pid)
     detect(offers, labels)
-    cand = [o for o in offers if o.get("match") != "rejected" and not o["anomaly"]]
-    clean = [o for o in cand if o.get("match") != "unverified"]
-    used_unv = False
-    if not clean and cand: clean, used_unv = cand, True
+    clean, used_unv = eligible(offers)
     an = dict(used_unverified=used_unv, n_raw=len(offers))
     if not clean:
         an.update(stats=dict(n=0), methods=[], per_market=[], reports=[], margin=None)
