@@ -120,12 +120,22 @@ def delete_product(pid):
         for t in ("labels", "events", "decisions", "manual_offers", "verdicts"):
             c.execute("DELETE FROM %s WHERE product_id=?" % t, (pid,))
 def add_label(pid, mi, key, url, price, label, flagged):
+    url = (url or "").strip()
     with _lock, conn() as c:
-        c.execute("DELETE FROM labels WHERE product_id=? AND key=? AND (url=? OR ABS(price-?)<1e-9)", (pid, key, url, price))
-        c.execute("INSERT INTO labels(product_id,model_idx,key,url,price,label,flagged,ts) VALUES(?,?,?,?,?,?,?,?)", (pid, mi, key, url, price, label, int(bool(flagged)), time.time()))
-def labels(pid=None):
+        if url:
+            c.execute("DELETE FROM labels WHERE product_id=? AND model_idx=? AND key=? AND ((url!='' AND url=?) OR ABS(price-?)<1e-9)", (pid, mi, key, url, price))
+        else:
+            c.execute("DELETE FROM labels WHERE product_id=? AND model_idx=? AND key=? AND ABS(price-?)<1e-9", (pid, mi, key, price))
+        if label in ("normal", "abnormal"):
+            c.execute("INSERT INTO labels(product_id,model_idx,key,url,price,label,flagged,ts) VALUES(?,?,?,?,?,?,?,?)", (pid, mi, key, url, price, label, int(bool(flagged)), time.time()))
+def labels(pid=None, mi=None):
     with conn() as c:
-        q, a = ("SELECT * FROM labels WHERE product_id=? ORDER BY ts", (pid,)) if pid else ("SELECT * FROM labels ORDER BY ts DESC LIMIT 200", ())
+        if pid is not None and mi is not None:
+            q, a = "SELECT * FROM labels WHERE product_id=? AND (model_idx=? OR model_idx IS NULL) ORDER BY ts", (pid, mi)
+        elif pid is not None:
+            q, a = "SELECT * FROM labels WHERE product_id=? ORDER BY ts", (pid,)
+        else:
+            q, a = "SELECT * FROM labels ORDER BY ts DESC LIMIT 200", ()
         return [dict(r) for r in c.execute(q, a)]
 def add_event(pid, mi, kind, sev, text, dedupe_s=3600):
     with _lock, conn() as c:

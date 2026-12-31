@@ -32,13 +32,16 @@ def detect(offers, labels, k=None):
     its own region group (when it has >=4 members) and only against hard ratio limits across the whole market. User labels always win."""
     k = k or anom_k()
     def lab(o):
-        for l in labels:
-            if l["key"] == o["key"] and (l["url"] == o["url"] or abs(l["price"] - o["price"]) < 1e-9):
+        ou = (o.get("url") or "").strip()
+        for l in reversed(labels):
+            lu = (l.get("url") or "").strip()
+            if l["key"] == o["key"] and ((lu and ou and lu == ou) or abs(l["price"] - o["price"]) < 1e-9):
                 return l["label"]
     base = [o for o in offers if o.get("match") != "rejected" and lab(o) != "abnormal"]
     pool = [o for o in base if o.get("match") != "unverified"] or base
     for o in offers:
         o["anomaly"], o["anomaly_reason"], l = False, "", lab(o)
+        o["user_label"] = l if l in ("normal", "abnormal") else None
         if l == "abnormal":
             o["anomaly"], o["anomaly_reason"] = True, "marked abnormal by you"; continue
         if l == "normal" or o.get("match") == "rejected": continue
@@ -46,15 +49,18 @@ def detect(offers, labels, k=None):
         grp = grp + [o] if len(grp) >= 3 else pool
         why = _flag(o, grp, k)
         if not why and grp is not pool:
-            allp = [x["price"] for x in pool]
-            r = o["price"] / st.median(allp) if allp and o["price"] > 0 else 1
-            if len(allp) >= 5 and (r > 3 or r < .3): why = "%+.0f%% vs whole market median" % ((r - 1) * 100)
+            allp = [x["price"] for x in pool if x["price"] > 0]
+            if len(allp) >= 5 and o["price"] > 0:
+                med_all = st.median(allp)
+                if med_all > 0:
+                    r = o["price"] / med_all
+                    if r > 3 or r < .3: why = "%+.0f%% vs whole market median" % ((r - 1) * 100)
         if why: o["anomaly"], o["anomaly_reason"] = True, why
     return offers
 
 # ---------------- statistics ----------------
 def _ref(o):
-    return dict(price=o["price"], marketplace=o["marketplace"], seller=o.get("seller") or "", url=o.get("url") or "", key=o["key"], title=o.get("title") or "")
+    return dict(price=o["price"], marketplace=o["marketplace"], seller=o.get("seller") or "", url=o.get("url") or "", key=o["key"], title=o.get("title") or "", user_label=o.get("user_label"))
 
 def _age_days(o, now):
     t = o.get("updated_ts")
@@ -76,7 +82,8 @@ def methods(clean, now):
     n, s = len(ps), sorted(ps)
     w = weights(clean, now)
     mean, med = sum(ps) / n, st.median(ps)
-    wm = sum(a * b for a, b in zip(w, ps)) / sum(w)
+    tw = sum(w)
+    wm = sum(a * b for a, b in zip(w, ps)) / tw if tw > 0 else mean
     cut = int(n * .1)
     tm = sum(s[cut:n - cut]) / len(s[cut:n - cut])
     top = sorted(zip(w, ps, clean), key=lambda x: -x[0])[:6]
@@ -116,7 +123,7 @@ def volatility(hist, clean):
 def clean_history(pid, mi, cur_keys):
     """Median per past run, using only runs that covered >=60% of today's markets (so a failed market does not fake volatility)."""
     with db.conn() as c:
-        rows = c.execute("SELECT r.id, r.ts, o.key, o.price, o.match FROM runs r JOIN offers o ON o.run_id=r.id WHERE r.product_id=? AND r.model_idx=? AND o.key!='manual' AND o.match NOT IN ('rejected','unverified') ORDER BY r.ts", (pid, mi)).fetchall()
+        rows = c.execute("SELECT r.id, r.ts, o.key, o.price, o.match FROM runs r JOIN offers o ON o.run_id=r.id WHERE r.product_id=? AND r.model_idx=? AND o.price>0 AND o.key!='manual' AND o.match NOT IN ('rejected','unverified') ORDER BY r.ts", (pid, mi)).fetchall()
     runs = {}
     for r in rows: runs.setdefault((r["id"], r["ts"]), []).append(r)
     cur_keys = {k for k in cur_keys if k != "manual"}
@@ -130,7 +137,11 @@ def margin(clean, cost):
     if not cost or not clean: return None
     m = sorted(o["price"] - cost for o in clean)
     q = lambda p: m[min(len(m) - 1, int(p * (len(m) - 1) + .5))]
-    return dict(cost=cost, median=st.median(m), p25=q(.25), p75=q(.75), pct=st.median(m) / cost * 100, pct_lo=q(.25) / cost * 100, pct_hi=q(.75) / cost * 100)
+    med_p = st.median(o["price"] for o in clean)
+    med_m = st.median(m)
+    return dict(cost=cost, median=med_m, p25=q(.25), p75=q(.75), pct=med_m / cost * 100,
+                markup_pct=med_m / cost * 100, margin_pct=(med_m / med_p * 100) if med_p > 0 else 0.0,
+                pct_lo=q(.25) / cost * 100, pct_hi=q(.75) / cost * 100)
 
 def freshness(offers, now):
     cfg = db.get_setting("freshness") or {}
@@ -370,7 +381,7 @@ def eligible(offers):
 def analyze(pid, mi, offers, now=None):
     now = now or time.time()
     prod = next((p for p in db.products8() if p["id"] == pid), dict(id=pid, title="", cost=None, price=None))
-    labels = db.labels(pid)
+    labels = db.labels(pid, mi)
     detect(offers, labels)
     clean, used_unv = eligible(offers)
     an = dict(used_unverified=used_unv, n_raw=len(offers))

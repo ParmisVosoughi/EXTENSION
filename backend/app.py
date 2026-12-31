@@ -1,5 +1,5 @@
 """PriceMind backend. Run: python app.py  (http://127.0.0.1:8787)"""
-import hashlib, json, os, threading, time, uuid
+import hashlib, json, math, os, threading, time, uuid
 from flask import Flask, jsonify, request
 import db, fx, scraper, analytics
 import snapshots as SN
@@ -13,7 +13,7 @@ TTL = int(os.environ.get("PM_CACHE_TTL", 900))
 def cors(r):
     r.headers["Access-Control-Allow-Origin"] = "*"
     r.headers["Access-Control-Allow-Headers"] = "Content-Type"
-    r.headers["Access-Control-Allow-Methods"] = "GET,POST,PUT,OPTIONS"
+    r.headers["Access-Control-Allow-Methods"] = "GET,POST,PUT,DELETE,OPTIONS"
     return r
 
 @app.route("/api/<path:_>", methods=["OPTIONS"])
@@ -22,6 +22,17 @@ def opts(_):
 
 def err(status, code, msg, **extra):
     return jsonify(error=code, message=msg, **extra), status
+
+def _safe_int(val, default=0, lo=None, hi=None):
+    if val in (None, ""):
+        return default
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return None
+    if (lo is not None and n < lo) or (hi is not None and n > hi):
+        return None
+    return n
 
 @app.get("/api/health")
 def health():
@@ -254,7 +265,7 @@ def set_settings():
             v = float(v) if v not in (None, "", 0) else None
         except (TypeError, ValueError):
             return err(400, "bad_request", "usd_toman_manual must be a number (Toman per 1 USD) or empty")
-        if v is not None and not 10_000 <= v <= 2_000_000:
+        if v is not None and (not math.isfinite(v) or not 10_000 <= v <= 2_000_000):
             return err(400, "bad_request", "USD rate must be between 10,000 and 2,000,000 Toman")
         db.set_setting("usd_toman_manual", v)
     return jsonify(ok=True)
@@ -267,7 +278,8 @@ def get_fx():
 @app.get("/api/fx/history")
 def fx_history():
     code = (request.args.get("code") or "USD").upper()
-    days = max(1, min(400, int(request.args.get("days") or 30)))
+    days = _safe_int(request.args.get("days"), 30, 1, 400)
+    if days is None: return err(400, "bad_request", "days must be an integer between 1 and 400")
     return jsonify(code=code, days=days, points=fx.history(code, days), change=fx.change_pct(code, days * 24))
 
 @app.get("/api/fx/sparks")
@@ -283,6 +295,7 @@ def plan():
                                           urls=[scraper.url_for(m, s) for s in scraper.ladder(q, m)]) for m in MARKETS])
 
 PAGES = {}   # token -> pages posted so far (lets the dashboard add retry pages without re-uploading everything)
+_PAGES_LOCK = threading.Lock()
 
 @app.post("/api/ingest")
 def ingest():
@@ -293,10 +306,11 @@ def ingest():
         return r
     pid, mi, query, keys = r
     tok = b.get("token") or uuid.uuid4().hex
-    pages = PAGES.pop(tok, []) + [x for x in (b.get("pages") or []) if isinstance(x, dict)]
-    PAGES[tok] = pages
-    while len(PAGES) > 4:
-        PAGES.pop(next(iter(PAGES)))
+    with _PAGES_LOCK:
+        pages = PAGES.pop(tok, []) + [x for x in (b.get("pages") or []) if isinstance(x, dict)]
+        PAGES[tok] = pages
+        while len(PAGES) > 4:
+            PAGES.pop(next(iter(PAGES)))
     snap = fx.snapshot()
     offers, failed, notfound = scraper.ingest(query, pages, keys, snap)
     need = sorted({o["url"] for o in offers if o["key"] == "torob" and "seller list not read" in (o.get("why") or "")})
@@ -511,10 +525,13 @@ def price_label():
         pr = float(b.get("price") or 0)
     except (TypeError, ValueError):
         return err(400, "bad_request", "price must be a number")
-    db.add_label(b["product_id"], int(b.get("model_idx") or 0), b["key"], b.get("url") or "", pr, b["label"], b.get("flagged"))
-    if b["label"] == "clear":
-        with db.conn() as c: c.execute("DELETE FROM labels WHERE product_id=? AND key=? AND label='clear'", (b["product_id"], b["key"]))
-    return jsonify(ok=True)
+    if not math.isfinite(pr):
+        return err(400, "bad_request", "price must be a finite number")
+    mi = _safe_int(b.get("model_idx"), 0, 0)
+    if mi is None:
+        return err(400, "bad_request", "model_idx must be a non-negative integer")
+    db.add_label(b["product_id"], mi, b["key"], b.get("url") or "", pr, b["label"], b.get("flagged"))
+    return jsonify(ok=True, label=b["label"])
 
 @app.get("/api/freshness")
 def get_fresh():
@@ -526,9 +543,9 @@ def set_fresh():
     cfg = db.get_setting("freshness") or {"default_h": 24, "markets": {}}
     try:
         h = float(b["hours"]) if b.get("hours") not in (None, "") else None
-    except ValueError:
+    except (TypeError, ValueError):
         return err(400, "bad_request", "hours must be a number")
-    if h is not None and h <= 0:
+    if h is not None and (not math.isfinite(h) or h <= 0):
         return err(400, "bad_request", "hours must be > 0")
     if b.get("key"):
         (cfg["markets"].pop(b["key"], None) if h is None else cfg["markets"].__setitem__(b["key"], h))
@@ -539,7 +556,9 @@ def set_fresh():
 
 @app.get("/api/events")
 def get_events():
-    return jsonify(db.events(request.args.get("product_id"), int(request.args.get("limit", 40))))
+    lim = _safe_int(request.args.get("limit"), 40, 1, 200)
+    if lim is None: return err(400, "bad_request", "limit must be an integer between 1 and 200")
+    return jsonify(db.events(request.args.get("product_id"), lim))
 
 @app.post("/api/events/seen")
 def events_seen():
@@ -564,7 +583,7 @@ def manual_add():
         price = float(b["price"]) / 1e6
     except (KeyError, TypeError, ValueError):
         return err(400, "bad_request", "price (Toman) is required")
-    if price <= 0 or not b.get("product_id"):
+    if not math.isfinite(price) or price <= 0 or not b.get("product_id"):
         return err(400, "bad_request", "product_id and a positive price are required")
     return jsonify(id=db.add_manual(b["product_id"], int(b.get("model_idx") or 0), b.get("marketplace") or "Manual", b.get("seller") or "", price, b.get("url") or ""))
 
